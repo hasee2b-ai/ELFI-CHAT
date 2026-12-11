@@ -1,0 +1,26 @@
+# ELFI CHAT product requirements
+
+## Product and audience
+
+An authenticated, personal AI workspace for people who need fast, readable, persistent conversations. The first release is text chat with SenseNova; enterprise controls, billing, tools, and multimodal composer are later work. Success means reliable streaming, recoverable failures, clear ownership, accessible interaction, and a distinctive restrained interface.
+
+## Functional requirements
+
+- Sign in/out and secure sessions. Each user sees only their own conversations.
+- Create, rename, delete, search, and paginate conversations; group the sidebar by local-calendar date.
+- Send text, stream final assistant content, stop a generation, edit a user message, and regenerate an assistant response. Editing creates a new branch from that message; retain prior versions for audit and navigation.
+- Select only enabled models. Show a thinking control only when an exact documented provider parameter and allowed values are verified for that model. Current documented SenseNova models have no verified thinking control, so the selector is absent.
+- Render safe Markdown and highlighted code; copy message/code. Responsive desktop/tablet/mobile, keyboard operation, light/dark/system theme.
+- Persist completed and interrupted runs and usage when reported. Search is scoped to the owner.
+
+## Experience contract
+
+Every mutation has pending, success, failure, and retry states; empty conversations and no search results are distinct. Send is disabled for blank input, invalid model, quota exhaustion, or an active run in the same conversation. Stop is available only while active. Navigation may leave a run active on the server; reopening shows its stored status and content. A disconnected browser may reconnect to status but must not assume stream replay.
+
+## Nonfunctional targets
+
+WCAG 2.2 AA; no horizontal scroll at 320px; keyboard and reduced-motion support. Establish measured p95 API, first-token, and error-rate baselines before numerical SLOs. Security, backup recovery, and cost controls are release gates. No fabricated model behavior or placeholder controls.
+
+## Open product decisions
+
+Authentication method and deployment region/provider need approval before implementation. Retention period, deletion policy, budget per user, and whether to retain provider reasoning need policy decisions. Default: do not store or display reasoning; store final answer only.

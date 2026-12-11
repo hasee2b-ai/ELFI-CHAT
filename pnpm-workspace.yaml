@@ -1,0 +1,12 @@
+packages:
+  - apps/*
+
+engineStrict: true
+strictPeerDependencies: true
+saveExact: true
+
+permissions:
+  "@prisma/engines":
+    build: true
+  prisma:
+    build: true

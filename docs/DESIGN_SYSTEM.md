@@ -1,0 +1,9 @@
+# ELFI CHAT design system direction
+
+Identity: a quiet editorial workspace. Warm neutral canvas, ink text, a single muted copper accent for active actions, generous whitespace, precise dividers, little elevation. Use a highly legible sans for UI and a distinct restrained display face only where hierarchy benefits. No purple gradients, glow, glass, decorative cards, or oversized chat headings.
+
+Define semantic tokens for canvas/surface, text primary/secondary, border, accent, danger, focus, code surface, and selection in light/dark themes; spacing on a 4px base; radii 4/8/12px; 1px borders; elevation only for overlays; durations ~120–200ms with reduced-motion override. Validate contrast rather than assuming palette compliance. Layout: desktop sidebar 264px, content measure about 760px, composer anchored within the content rail; tablet collapsible rail; mobile full-screen drawer and safe-area aware composer. These are design starting points, subject to browser review.
+
+Components: sidebar/date groups/search/new action; header/model menu and capability-derived thinking menu; message list with streaming status; Markdown/code surfaces with copy; editable user message; assistant retry/regenerate; expandable composer/send/stop; account/theme menu; mobile drawer. Provide hover, focus-visible, active, disabled, pending, empty, and error states. Use icon plus text where meaning is ambiguous. Preserve scroll position during streaming unless user is at bottom. Announce new response and errors accessibly without reading each token. Keyboard: tab order, Escape for overlays, Enter sends and Shift+Enter adds newline (configurable), visible focus, sufficiently large touch targets.
+
+Before implementation, produce a small token sheet and high-fidelity desktop/mobile mockups, then inspect real browser screenshots and keyboard behavior. Component defaults must be customized. Target WCAG 2.2 AA.

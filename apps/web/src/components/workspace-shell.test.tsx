@@ -1,0 +1,19 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it } from "vitest";
+import { WorkspaceShell } from "./workspace-shell";
+
+describe("workspace shell", () => {
+  it("renders an honest empty state with accessible navigation and theme choices", () => {
+    const html = renderToStaticMarkup(createElement(WorkspaceShell));
+    expect(html).toContain("ELFI CHAT");
+    expect(html).toContain('aria-label="Conversation navigation"');
+    expect(html).toContain(
+      "Your conversations will appear here when chat is available.",
+    );
+    expect(html).toContain(
+      '<option value="system" selected="">System</option>',
+    );
+    expect(html).not.toContain("Send message");
+  });
+});

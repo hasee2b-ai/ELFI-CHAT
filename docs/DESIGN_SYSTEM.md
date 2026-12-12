@@ -1,31 +1,23 @@
-# ELFI CHAT design system direction
+# ELFI CHAT design system
 
-## Phase 02 implementation
+## Identity and typography
 
-Identity: a four-stroke geometric E mark, paired with a tightly spaced ELFI CHAT wordmark. The mark is supplied as an SVG favicon and inline UI graphic. It is decorative beside the named wordmark. The interface uses a system sans stack for labels and body, Georgia for the single editorial empty-state heading, and Consolas for future code. No external font request or new dependency is required.
+The four-stroke geometric E mark accompanies the ELFI CHAT wordmark and appears as an SVG favicon. It is decorative beside named text. The interface uses a system sans stack for body and controls, Georgia for the restrained empty-state heading, and Consolas or a platform monospace for code. No runtime font service is required. Keep the warm-neutral canvas, ink text, muted copper accent, precise dividers, and minimal elevation; do not use gradients, glass, glow, or decorative cards.
 
-Light tokens use canvas `#F5F3EF`, sidebar `#EFEDE8`, surface `#FCFBF8`, ink `#23221F`, border `#DCD6CC`, copper `#985A3C`. Dark tokens use canvas `#171716`, sidebar `#1E1E1C`, surface `#222220`, ink `#F0ECE5`, border `#393732`, copper `#D1A184`. Semantic CSS variables cover surfaces, hover/active, text, borders, accent states, focus, status colors, overlay, and selection. Components must use roles rather than literal palette values. Body and primary accent combinations target WCAG AA; browser contrast and accessibility review remains required.
+## Semantic tokens
 
-Computed contrast against their intended backgrounds: light primary 14.35:1, secondary 7.79:1, muted 5.25:1, copper on surface 5.25:1; dark primary 15.24:1, secondary 10.70:1, muted 7.04:1, copper on surface 6.94:1. These are representative text combinations, not a full WCAG audit. Edge browser tests verified keyboard focus, drawer Escape/focus restoration, theme persistence, system preference changes, no page/console errors in the tested flow, and no horizontal overflow at five specified widths.
+`apps/web/src/app/globals.css` is the source of truth. Light: canvas `#F5F3EF`, sidebar `#EFEDE8`, surface `#FCFBF8`, ink `#23221F`, border `#DCD6CC`, copper `#985A3C`. Dark: canvas `#171716`, sidebar `#1E1E1C`, surface `#222220`, ink `#F0ECE5`, border `#393732`, copper `#D1A184`. Components consume semantic variables for surfaces, text, borders, accent states, focus, status, overlay, selection, and code tokens rather than repeating color literals.
 
-Spacing uses a 4px base with 4/8/12/16/24/32/48px steps. Corners are 4px for controls and 8px where a larger surface needs them. Desktop sidebar is 264px expanded and 72px collapsed; the content rail is at most 680px. Header height is 72px. Controls use 44px touch targets. Motion uses 140/190ms tokens and a reduced-motion override. Shadows belong only to overlays.
+Representative measured contrast: light primary 14.35:1, secondary 7.79:1, muted 5.25:1, copper on surface 5.25:1; dark primary 15.24:1, secondary 10.70:1, muted 7.04:1, copper on surface 6.94:1. These combinations do not constitute a full WCAG audit.
 
-The current primitives are an accessible native appearance select, a 44px icon button, a skip link, and a geometric brand presentation. The desktop sidebar can collapse and expand. At 760px and below, the sidebar becomes a drawer with Escape, backdrop dismissal, focus containment/restoration, and body scroll lock. Light/dark choices persist in local storage; System clears the override and follows the OS through CSS media queries. The pre-hydration script applies a stored override before React runs. Avoid adding decorative or nonfunctional controls.
+Spacing follows a 4px base with 4/8/12/16/24/32/48px steps. Controls use at least 44px targets; corners use 4px for controls, 8px for larger surfaces, and 12px for the composer. Desktop sidebar widths are 264px expanded and 72px collapsed; the chat rail is 760px maximum. Header height is 72px. Motion uses 140/190ms tokens and a reduced-motion override. Shadows are reserved for overlays.
 
-## Phase 03 design refinements (planned only)
+## Chat workspace
 
-- Refine or replace the native appearance dropdown with an accessible control whose keyboard and screen-reader behavior is verified.
-- Make the collapsed sidebar's expand action easier to discover.
-- Simplify the workspace header around actual conversations and remove footer content that no longer serves a purpose.
-- Rebalance the content rail when the real composer and conversation workspace exist.
-- Preserve the approved warm-neutral surfaces, copper accent, restrained typography, and honest interaction states.
+The empty workspace centers the ELFI mark, editorial heading, supporting text, composer, and notice as one compact group, with safe scrolling when vertical space is short. The labeled textarea grows to 208px, then scrolls internally. The send action stays at the bottom right at all widths. The composer remains reachable above mobile safe areas; its notice states that AI responses are unavailable and the draft remains. An active transcript scrolls independently of the header and bottom composer. User text uses a compact neutral surface; assistant Markdown reads as a document, without a large card. Code blocks use a bordered neutral surface, horizontal scrolling, and copy feedback. Browser fixtures exercise long content; the normal app contains no fictional messages.
 
-Manual screen-reader testing and a broader accessibility audit remain open. Phase 02 browser tests do not establish comprehensive WCAG 2.2 AA compliance.
+The sidebar offers New chat and an honest empty-history state. The header says New conversation. Desktop collapse/expand and the mobile drawer remain functional; the drawer supports Escape, backdrop dismissal, focus containment/restoration, and body scroll lock. The appearance control intentionally remains a native select with a compact icon because its light/dark/system behavior, keyboard interaction, and screen-reader semantics are reliable. Preferences persist in local storage; System clears the override and follows OS changes through CSS. A pre-hydration script applies a stored override.
 
-Identity: a quiet editorial workspace. Warm neutral canvas, ink text, a single muted copper accent for active actions, generous whitespace, precise dividers, little elevation. Use a highly legible sans for UI and a distinct restrained display face only where hierarchy benefits. No purple gradients, glow, glass, decorative cards, or oversized chat headings.
+## Accessibility and next review
 
-Define semantic tokens for canvas/surface, text primary/secondary, border, accent, danger, focus, code surface, and selection in light/dark themes; spacing on a 4px base; radii 4/8/12px; 1px borders; elevation only for overlays; durations ~120–200ms with reduced-motion override. Validate contrast rather than assuming palette compliance. Layout: desktop sidebar 264px, content measure about 760px, composer anchored within the content rail; tablet collapsible rail; mobile full-screen drawer and safe-area aware composer. These are design starting points, subject to browser review.
-
-Components: sidebar/date groups/search/new action; header/model menu and capability-derived thinking menu; message list with streaming status; Markdown/code surfaces with copy; editable user message; assistant retry/regenerate; expandable composer/send/stop; account/theme menu; mobile drawer. Provide hover, focus-visible, active, disabled, pending, empty, and error states. Use icon plus text where meaning is ambiguous. Preserve scroll position during streaming unless user is at bottom. Announce new response and errors accessibly without reading each token. Keyboard: tab order, Escape for overlays, Enter sends and Shift+Enter adds newline (configurable), visible focus, sufficiently large touch targets.
-
-Before implementation, produce a small token sheet and high-fidelity desktop/mobile mockups, then inspect real browser screenshots and keyboard behavior. Component defaults must be customized. Target WCAG 2.2 AA.
+Keep visible focus, sensible heading hierarchy, untrusted user text, safe links, a keyboard-scrollable code block, and status announcements that do not repeat every streamed token. Playwright checks theme behavior, drawer keyboard flows, reduced motion, console/page errors, and horizontal reflow at 1920, 1366, 768, 390, and 320px. Manual screen-reader testing, text zoom, and a broader WCAG 2.2 AA audit remain open. Revisit the native appearance select and collapsed-sidebar discoverability only if a replacement improves usability without weakening accessibility.

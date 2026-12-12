@@ -1,6 +1,8 @@
 # ELFI CHAT engineering instructions
 
-Product name: ELFI CHAT. Technical identifier: `elfi-chat`; packages use `@elfi-chat`. Phases 01 and 02 are implemented; Phase 03 requires explicit approval. The repository is a pnpm workspace with `apps/web` and `apps/api`; PostgreSQL is configured in `compose.yaml`. Do not commit or push without authorization.
+Product name: ELFI CHAT. Technical identifier: `elfi-chat`; packages use `@elfi-chat`. Phase 03 is approved for a local Git checkpoint; Phase 04 and later require explicit approval. The repository is a pnpm workspace with `apps/web` and `apps/api`; PostgreSQL is configured in `compose.yaml`. Do not commit or push without authorization.
+
+Phase 03 interface contract: keep drafts and ephemeral generation state local to `features/chat`, inject `ChatService` only in isolated tests until secured backend services exist, and never show fixture assistant messages or a fake model/thinking control in the normal application. Do not persist chat text in local storage or expose unauthenticated live inference. Preserve the product-owner-approved order in `docs/ROADMAP.md`.
 
 Phase 01 manual review confirmed desktop, light/dark themes, mobile layout and Menu navigation, API liveness, and PostgreSQL health. Phase 02 Playwright checks verified theme persistence, system preference, mobile keyboard drawer behavior, console/page errors, and reflow at five widths. Continue manual accessibility and visual review; automated browser checks alone do not establish WCAG compliance.
 

@@ -1,0 +1,266 @@
+import { expect, test } from "@playwright/test";
+import { renderToStaticMarkup } from "react-dom/server";
+import { MessageTranscript } from "../src/features/chat/components/message-transcript";
+import type { ChatMessage } from "../src/features/chat/types";
+
+test("appearance persists and system follows the operating system", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await expect(page.locator(".workspace")).toHaveAttribute(
+    "data-interactive",
+    "true",
+  );
+  const appearance = page.getByLabel("Appearance");
+  await appearance.selectOption("dark");
+  await page.reload();
+  await expect(appearance).toHaveValue("dark");
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+  await appearance.selectOption("system");
+  await page.emulateMedia({ colorScheme: "dark" });
+  await expect
+    .poll(() =>
+      page
+        .locator("html")
+        .evaluate((element) => getComputedStyle(element).colorScheme),
+    )
+    .toBe("dark");
+  await page.emulateMedia({ colorScheme: "light" });
+  await expect
+    .poll(() =>
+      page
+        .locator("html")
+        .evaluate((element) => getComputedStyle(element).colorScheme),
+    )
+    .toBe("light");
+});
+
+test("mobile drawer restores keyboard focus and page has no browser errors", async ({
+  page,
+}) => {
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  page.on("console", (message) => {
+    if (message.type() === "error") errors.push(message.text());
+  });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/");
+  await expect(page.locator(".workspace")).toHaveAttribute(
+    "data-interactive",
+    "true",
+  );
+  const menu = page.getByRole("button", { name: "Open navigation" });
+  await page.keyboard.press("Tab");
+  await expect(
+    page.getByRole("link", { name: "Skip to workspace" }),
+  ).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(menu).toBeFocused();
+  expect(
+    await menu.evaluate((element) => getComputedStyle(element).outlineStyle),
+  ).not.toBe("none");
+  await page.keyboard.press("Enter");
+  await expect(
+    page.getByRole("dialog", { name: "Conversation navigation" }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Close navigation", exact: true }).first(),
+  ).toBeFocused();
+  await expect(page.locator(".sidebar")).toHaveCSS(
+    "transform",
+    "matrix(1, 0, 0, 1, 0, 0)",
+  );
+  await page.screenshot({
+    path: "test-results/elfi-390-drawer.png",
+    fullPage: true,
+  });
+  await page.keyboard.press("Escape");
+  await expect(menu).toBeFocused();
+  await expect(
+    page.getByRole("dialog", { name: "Conversation navigation" }),
+  ).toHaveCount(0);
+  await menu.click();
+  await page.getByRole("button", { name: "New chat" }).click();
+  await expect(
+    page.getByRole("textbox", { name: "Message ELFI CHAT" }),
+  ).toBeFocused();
+  expect(errors).toEqual([]);
+});
+
+test("desktop sidebar collapses and expands", async ({ page }) => {
+  await page.goto("/");
+  await expect(page.locator(".workspace")).toHaveAttribute(
+    "data-interactive",
+    "true",
+  );
+  await page.getByRole("button", { name: "Collapse sidebar" }).focus();
+  await page.keyboard.press("Enter");
+  await expect(page.locator(".workspace")).toHaveClass(/workspace-collapsed/);
+  await page.getByRole("button", { name: "Expand sidebar" }).focus();
+  await page.keyboard.press("Enter");
+  await expect(page.locator(".workspace")).not.toHaveClass(
+    /workspace-collapsed/,
+  );
+});
+
+test("reduced motion removes the drawer transition", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/");
+  const duration = await page
+    .locator(".sidebar")
+    .evaluate((element) => getComputedStyle(element).transitionDuration);
+  expect(parseFloat(duration)).toBeLessThanOrEqual(0.001);
+});
+
+test("composer preserves a multiline draft while generation is unavailable", async ({
+  page,
+}) => {
+  await page.goto("/");
+  const draft = page.getByRole("textbox", { name: "Message ELFI CHAT" });
+  await draft.fill("First line\nSecond line");
+  await expect(draft).toHaveValue("First line\nSecond line");
+  await expect(
+    page.getByRole("button", { name: "Send message" }),
+  ).toBeDisabled();
+  await draft.press("Enter");
+  await expect(draft).toHaveValue("First line\nSecond line");
+  await page.getByRole("button", { name: "New chat" }).click();
+  await expect(draft).toHaveValue("First line\nSecond line");
+  await expect(draft).toBeFocused();
+});
+
+test("composer remains reachable in a short mobile viewport", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 420 });
+  await page.goto("/");
+  const draft = page.getByRole("textbox", { name: "Message ELFI CHAT" });
+  await draft.fill("Draft while the viewport is short");
+  const box = await draft.boundingBox();
+  if (!box) throw new Error("Composer draft is outside the viewport");
+  expect(box.y).toBeGreaterThanOrEqual(0);
+  expect(box.y + box.height).toBeLessThanOrEqual(420);
+  await expect(draft).toHaveValue("Draft while the viewport is short");
+});
+
+test("isolated populated conversation fixture stays within the transcript rail", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/");
+  const messages: ChatMessage[] = [
+    {
+      id: "fixture-user",
+      role: "user",
+      status: "completed",
+      content: "Explain a very long identifier:\n" + "A".repeat(180),
+    },
+    {
+      id: "fixture-assistant",
+      role: "assistant",
+      status: "completed",
+      content:
+        "## Example\n\n| Item | Value |\n|---|---|\n| One | Two |\n\n```typescript\nconst answer = 42;\nconst longValue = '" +
+        "x".repeat(180) +
+        "';\n```\n\nA concise answer.",
+    },
+  ];
+  const html = renderToStaticMarkup(
+    <div className="transcript-scroll">
+      <MessageTranscript messages={messages} />
+    </div>,
+  );
+  await page.locator(".chat-workspace").evaluate((element, transcript) => {
+    const composer = element.querySelector(".composer-wrap");
+    if (!composer) throw new Error("Composer missing from fixture host");
+    element.replaceChildren();
+    element.classList.remove("chat-empty");
+    element.classList.add("chat-active");
+    element.insertAdjacentHTML("afterbegin", transcript);
+    element.append(composer);
+  }, html);
+  await expect(page.getByText("A concise answer.")).toBeVisible();
+  await expect(page.locator(".chat-workspace")).toHaveClass(/chat-active/);
+  expect(
+    await page
+      .locator(".transcript-scroll")
+      .evaluate((element) => element.scrollHeight > element.clientHeight),
+  ).toBe(true);
+  const transcript = await page.locator(".transcript-scroll").boundingBox();
+  const composer = await page.locator(".composer-wrap").boundingBox();
+  if (!transcript || !composer)
+    throw new Error("Active chat layout is missing");
+  expect(composer.y).toBeGreaterThanOrEqual(
+    transcript.y + transcript.height - 1,
+  );
+  expect(composer.y + composer.height).toBeLessThanOrEqual(844);
+  const codeScroll = await page
+    .locator(".code-block pre")
+    .evaluate((element) => element.scrollWidth > element.clientWidth);
+  expect(codeScroll).toBe(true);
+  expect(
+    await page.evaluate(() => document.documentElement.scrollWidth),
+  ).toBeLessThanOrEqual(390);
+  await page.screenshot({
+    path: "test-results/elfi-fixture-conversation.png",
+    fullPage: true,
+  });
+});
+
+for (const width of [1920, 1366, 768, 390, 320]) {
+  test(`workspace reflows without horizontal overflow at ${width}px`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({
+      width,
+      height:
+        width === 320
+          ? 568
+          : width === 390
+            ? 844
+            : width === 768
+              ? 1024
+              : width === 1366
+                ? 768
+                : 1080,
+    });
+    await page.goto("/");
+    await expect(
+      page.getByRole("heading", { name: "Make room for curiosity." }),
+    ).toBeVisible();
+    const welcome = await page.locator(".chat-welcome").boundingBox();
+    const composer = await page.locator(".composer").boundingBox();
+    const send = await page
+      .getByRole("button", { name: "Send message" })
+      .boundingBox();
+    if (!welcome || !composer || !send)
+      throw new Error("Empty chat layout is missing");
+    expect(composer.y - (welcome.y + welcome.height)).toBeGreaterThanOrEqual(
+      16,
+    );
+    expect(composer.y - (welcome.y + welcome.height)).toBeLessThanOrEqual(48);
+    expect(send.x).toBeGreaterThan(composer.x + composer.width / 2);
+    expect(composer.x + composer.width - (send.x + send.width)).toBeLessThan(
+      24,
+    );
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth),
+    ).toBeLessThanOrEqual(width);
+    if (width === 1366 || width === 390) {
+      await page.screenshot({
+        path: `test-results/elfi-${width}-light.png`,
+        fullPage: true,
+      });
+      await page.getByLabel("Appearance").selectOption("dark");
+      await expect(page.locator(".composer")).toHaveCSS(
+        "background-color",
+        "rgb(34, 34, 32)",
+      );
+      await page.screenshot({
+        path: `test-results/elfi-${width}-dark.png`,
+        fullPage: true,
+      });
+    }
+  });
+}

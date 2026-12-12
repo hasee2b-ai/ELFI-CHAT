@@ -1,5 +1,9 @@
 # ELFI CHAT product requirements
 
+## Phase 03 delivery boundary
+
+The approved core chat interface includes an editable multiline composer, honest generation-unavailable state, conversation transcript components, and safe Markdown/code presentation. The normal application makes no AI request and shows no fictional messages. Isolated test fixtures may exercise submission and message states. Provider-supported thinking controls remain required for a later phase, but the UI must hide them until exact parameters and model capabilities are verified.
+
 ## Product and audience
 
 An authenticated, personal AI workspace for people who need fast, readable, persistent conversations. The first release is text chat with SenseNova; enterprise controls, billing, tools, and multimodal composer are later work. Success means reliable streaming, recoverable failures, clear ownership, accessible interaction, and a distinctive restrained interface.

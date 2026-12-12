@@ -1,33 +1,36 @@
 # ELFI CHAT
 
-Phase 02 browser checks use `pnpm test:e2e` with installed Microsoft Edge. Playwright builds and starts the web app on `http://localhost:3000` when needed. Its tests cover appearance persistence, system mode, mobile drawer keyboard behavior, browser errors, and reflow at five widths; manual visual and screen-reader review remains necessary.
+ELFI CHAT is an AI conversation workspace under phased development. The current Next.js app has a responsive chat layout, an editable multiline composer, and safe Markdown and code presentation. AI generation is unavailable: Send is disabled, drafts remain editable, and the normal app shows no fabricated conversation or response. The NestJS API currently provides liveness and PostgreSQL-backed readiness only.
 
-ELFI CHAT is a planned, secure AI conversation workspace. The repository contains the **Phase 01 foundation and Phase 02 design work**: a Next.js shell, a NestJS API foundation, a refined brand and design token system, local PostgreSQL Compose configuration, pinned dependency manifests, a single lockfile, and architecture documents. Browser checks cover themes, keyboard navigation, console errors, and responsive reflow. There is no live AI integration, authentication, conversation persistence, or billing.
+Phase 03 is approved and includes the centered empty conversation composition, separate scrollable active transcript, bottom composer, and right-aligned send action. Phase 04 has not started.
 
-## Architecture
+## Architecture and status
 
-`apps/web` is the Next.js presentation process. `apps/api` is the NestJS API process, with configuration, health checks, and a PostgreSQL readiness probe. PostgreSQL is the future source of truth. SenseNova integration belongs to Phase 03. See [architecture](docs/ARCHITECTURE.md), [security](docs/SECURITY.md), and [roadmap](docs/ROADMAP.md).
+`apps/web` owns the interface and a typed `ChatService` boundary used only by isolated tests. `apps/api` owns runtime validation, security middleware, health endpoints, and the future server-side AI boundary. PostgreSQL and Prisma are configured without application tables. Phase 04 adds secured backend generation services; Phase 05 investigates and integrates documented SenseNova capabilities; later phases add persistence and identity. See [architecture](docs/ARCHITECTURE.md), [security](docs/SECURITY.md), and the [approved roadmap](docs/ROADMAP.md).
 
-## Prerequisites and environment
+## Prerequisites
 
-Use Node.js 24 LTS, pnpm 12.29.0, Git, and Docker Desktop with Compose and WSL 2 on Windows. The project path contains a space; always quote it in shell commands. No global project tools beyond the already installed pnpm are required. Node 25 is not the selected production runtime.
+Use Node.js 24 LTS, pnpm 12.29.0, Git, and Docker Desktop with Compose (WSL 2 on Windows). Quote the project path in shell commands because it contains a space. No SenseNova key is needed for the current app.
 
-Copy `.env.example` to ignored `.env` for local PostgreSQL and replace the placeholder password. Copy `apps/api/.env.example` to ignored `apps/api/.env`; use the same password in `DATABASE_URL`. `apps/web/.env.example` documents that the frontend requires no public variables. No SenseNova key is needed in Phase 01. Never put credentials under `NEXT_PUBLIC_`.
+## Local setup and development
 
-## Local database
+1. Copy `.env.example` to ignored `.env` and set a local PostgreSQL password. Copy `apps/api/.env.example` to ignored `apps/api/.env` and use the same password in `DATABASE_URL`. The web app requires no public environment variable.
+2. Run `pnpm install --frozen-lockfile`.
+3. Run `docker compose config --quiet`, then `docker compose up -d postgres` and `docker compose ps`. PostgreSQL 17.12 is exposed only on `127.0.0.1:55432` by default. Do not reset an existing volume casually.
+4. Run `pnpm db:validate` and `pnpm db:generate`, then `pnpm dev`.
 
-From the repository root, after environment files are prepared, run `docker compose config`, then `docker compose up -d postgres`, then `docker compose ps`. The image is pinned to PostgreSQL 17.12 and binds only to `127.0.0.1:55432` by default (`POSTGRES_PORT` can override it). Do not run destructive database commands against an unidentified database. Prisma has no application models or migrations yet; those begin in Phase 02.
+The web app is at `http://localhost:3000` and the API at `http://127.0.0.1:4000`. `GET /health/live` reports process liveness; `GET /health/ready` verifies a database query. The chat draft is ephemeral and is not saved to browser storage.
 
-## Development
+## Quality checks
 
-Run `pnpm install --frozen-lockfile`, `docker compose up -d postgres`, `pnpm db:validate`, `pnpm db:generate`, then `pnpm dev`. The web app uses `http://localhost:3000`; the API uses `http://127.0.0.1:4000`. `GET /health/live` checks process liveness; `GET /health/ready` verifies a database query. The shell intentionally has no message composer or fake model selector in Phase 01.
+Run `pnpm peers:check`, `pnpm audit --prod`, `pnpm format:check`, `pnpm lint`, `pnpm typecheck`, `pnpm test`, `pnpm build`, and `pnpm test:e2e`. The Playwright suite uses installed Microsoft Edge, starts a built web app, and captures ignored screenshots under `test-results/`. It checks theme persistence, system mode, keyboard drawer behavior, unavailable composer behavior, responsive reflow at five widths, browser errors, and an isolated populated transcript fixture. Browser automation does not establish full WCAG 2.2 AA compliance; manual screen-reader and broader accessibility review remain open.
 
-Run `pnpm format:check`, `pnpm lint`, `pnpm typecheck`, `pnpm test`, `pnpm peers:check`, `pnpm audit --prod`, and `pnpm build` before proposing changes. `pnpm format` applies Prettier. `pnpm --filter @elfi-chat/api db:validate` and `pnpm --filter @elfi-chat/api db:generate` address Prisma directly. Use `pnpm --filter @elfi-chat/web start` and `pnpm --filter @elfi-chat/api start` for built applications. See the final Phase 01 report for actual check results.
+For built apps, use `pnpm --filter @elfi-chat/web start` and `pnpm --filter @elfi-chat/api start`. `pnpm format` applies Prettier. GitHub Actions is configured but requires a remote run to verify it in CI.
 
 ## Windows troubleshooting
 
-If PowerShell refuses `npm.ps1`, use `npm.cmd`. If `pnpm` or Docker is missing from PATH, verify the installed executable and adjust only that shell session's PATH; do not put machine-specific paths in project files. If Docker reports a missing `dockerDesktopLinuxEngine` pipe, start Docker Desktop and wait for its daemon. If a local database volume already exists, do not reset it casually; this repository does not run destructive database commands.
+If PowerShell refuses a `.ps1` shim, invoke the corresponding `.cmd`. If pnpm or Docker is absent from `PATH`, verify the installed executable and adjust only the current shell session. If Docker reports a missing `dockerDesktopLinuxEngine` pipe, start Docker Desktop and wait for its daemon. Do not put machine-specific paths in project configuration.
 
 ## Current limitations
 
-Identity provider, deployment region, retention, subscriptions, user budgets, and reasoning-data policy are deferred. The SenseNova thinking-level selector will appear only after official parameters are verified in the provider integration phase. GitHub Actions is configured but has not run without a remote and push authorization. Playwright verified Phase 02 browser entry gates in installed Microsoft Edge; manual screen-reader and broader WCAG review remain open. Phase 03 requires explicit approval.
+There is no live inference, authentication, saved conversation, billing, or model/thinking selector. Provider-supported thinking controls remain a product requirement, but they will appear only after the exact SenseNova parameters and model capabilities are verified. Identity provider, deployment region, retention, subscriptions, user budgets, and reasoning-data policy remain deferred. Phase 04 requires separate approval.

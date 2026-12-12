@@ -8,13 +8,12 @@ describe("workspace shell", () => {
     const html = renderToStaticMarkup(createElement(WorkspaceShell));
     expect(html).toContain("ELFI CHAT");
     expect(html).toContain('aria-label="Conversation navigation"');
-    expect(html).toContain(
-      "Conversations will appear here when chat is available.",
-    );
+    expect(html).toContain("No conversations yet.");
     expect(html).toContain(
       '<option value="system" selected="">System</option>',
     );
-    expect(html).not.toContain("Send message");
+    expect(html).toContain('aria-label="Send message" disabled=""');
+    expect(html).toContain("AI responses aren&#x27;t available yet");
     expect(html).toContain("Make room for curiosity.");
     expect(html).toContain('aria-label="Collapse sidebar"');
     expect(html).toContain('href="#main-content"');

@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { ChatWorkspace } from "../features/chat/components/chat-workspace";
 
 type Theme = "system" | "light" | "dark";
 
@@ -29,7 +30,21 @@ function AppearanceControl({
 }) {
   return (
     <label className="appearance-control">
-      <span>Appearance</span>
+      <span className="appearance-label">
+        <svg
+          viewBox="0 0 24 24"
+          width="17"
+          height="17"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.7"
+          aria-hidden="true"
+        >
+          <circle cx="12" cy="12" r="4" />
+          <path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.4 1.4M17.6 17.6 19 19M5 19l1.4-1.4M17.6 6.4 19 5" />
+        </svg>
+        Appearance
+      </span>
       <select
         value={theme}
         onChange={(event) => {
@@ -51,10 +66,12 @@ export function WorkspaceShell() {
   const [navigationOpen, setNavigationOpen] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
   const [interactive, setInteractive] = useState(false);
+  const [resetVersion, setResetVersion] = useState(0);
   const menuButton = useRef<HTMLButtonElement>(null);
   const closeButton = useRef<HTMLButtonElement>(null);
   const drawer = useRef<HTMLElement>(null);
   const wasOpen = useRef(false);
+  const focusComposerOnClose = useRef(false);
 
   useEffect(() => {
     let active = true;
@@ -77,7 +94,13 @@ export function WorkspaceShell() {
     if (!navigationOpen) {
       if (wasOpen.current) {
         wasOpen.current = false;
-        const frame = requestAnimationFrame(() => menuButton.current?.focus());
+        const focusComposer = focusComposerOnClose.current;
+        focusComposerOnClose.current = false;
+        const frame = requestAnimationFrame(() =>
+          focusComposer
+            ? document.getElementById("chat-draft")?.focus()
+            : menuButton.current?.focus(),
+        );
         return () => cancelAnimationFrame(frame);
       }
       return;
@@ -115,6 +138,17 @@ export function WorkspaceShell() {
 
   function closeNavigation() {
     setNavigationOpen(false);
+  }
+  function newChat() {
+    setResetVersion((current) => current + 1);
+    if (navigationOpen) {
+      focusComposerOnClose.current = true;
+      setNavigationOpen(false);
+    } else {
+      requestAnimationFrame(() =>
+        document.getElementById("chat-draft")?.focus(),
+      );
+    }
   }
   function chooseTheme(value: Theme) {
     setTheme(value);
@@ -156,11 +190,20 @@ export function WorkspaceShell() {
           </button>
         </div>
         <div className="sidebar-body">
-          <div className="sidebar-section-label">Workspace</div>
+          <button
+            className="new-chat-button"
+            type="button"
+            onClick={newChat}
+            aria-label="New chat"
+            title="New chat"
+          >
+            <span aria-hidden="true">+</span>
+            {(!collapsed || navigationOpen) && <span>New chat</span>}
+          </button>
+          <div className="sidebar-section-label">Conversations</div>
           {!collapsed && (
             <>
-              <div className="sidebar-heading">Conversations</div>
-              <p>Conversations will appear here when chat is available.</p>
+              <p>No conversations yet.</p>
             </>
           )}
         </div>
@@ -170,6 +213,7 @@ export function WorkspaceShell() {
             className="icon-button collapse-button"
             type="button"
             aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
+            title={collapsed ? "Expand sidebar" : "Collapse sidebar"}
             aria-expanded={!collapsed}
             onClick={() => setCollapsed(!collapsed)}
           >
@@ -208,31 +252,11 @@ export function WorkspaceShell() {
                 <path d="M4 7h16M4 12h16M4 17h16" />
               </svg>
             </button>
-            <span className="topbar-title">
-              Workspace <span>/</span> Home
-            </span>
+            <span className="topbar-title">New conversation</span>
           </div>
           <AppearanceControl theme={theme} onChange={chooseTheme} />
         </header>
-        <section className="empty-state" aria-labelledby="empty-title">
-          <div className="empty-intro">
-            <Brand />
-            <span>YOUR WORKSPACE</span>
-          </div>
-          <h1 id="empty-title">Make room for curiosity.</h1>
-          <p>
-            A quieter, more thoughtful way to work with AI is coming to this
-            space.
-          </p>
-          <div className="empty-baseline">
-            <span className="baseline-line" aria-hidden="true" />
-            <span>Chat is being prepared</span>
-          </div>
-        </section>
-        <footer className="workspace-footer">
-          <span>ELFI CHAT</span>
-          <span>Designed for clear thinking.</span>
-        </footer>
+        <ChatWorkspace resetVersion={resetVersion} />
       </main>
     </div>
   );

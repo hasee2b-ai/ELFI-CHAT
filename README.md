@@ -1,6 +1,8 @@
 # ELFI CHAT
 
-ELFI CHAT is a planned, secure AI conversation workspace. The repository contains the **Phase 01 foundation**: a Next.js shell, a NestJS API foundation, design tokens, local PostgreSQL Compose configuration, pinned dependency manifests, a single lockfile, and architecture documents. Automated checks passed locally. Manual review confirmed desktop, light theme, dark theme, mobile layout, mobile Menu navigation, API liveness, and a healthy PostgreSQL container. There is no live AI integration, authentication, conversation persistence, or billing.
+Phase 02 browser checks use `pnpm test:e2e` with installed Microsoft Edge. Playwright builds and starts the web app on `http://localhost:3000` when needed. Its tests cover appearance persistence, system mode, mobile drawer keyboard behavior, browser errors, and reflow at five widths; manual visual and screen-reader review remains necessary.
+
+ELFI CHAT is a planned, secure AI conversation workspace. The repository contains the **Phase 01 foundation and Phase 02 design work**: a Next.js shell, a NestJS API foundation, a refined brand and design token system, local PostgreSQL Compose configuration, pinned dependency manifests, a single lockfile, and architecture documents. Browser checks cover themes, keyboard navigation, console errors, and responsive reflow. There is no live AI integration, authentication, conversation persistence, or billing.
 
 ## Architecture
 
@@ -28,4 +30,4 @@ If PowerShell refuses `npm.ps1`, use `npm.cmd`. If `pnpm` or Docker is missing f
 
 ## Current limitations
 
-Identity provider, deployment region, retention, subscriptions, user budgets, and reasoning-data policy are deferred. The SenseNova thinking-level selector will appear only after official parameters are verified in Phase 03. GitHub Actions is configured but has not run without a remote and push authorization. Theme persistence, keyboard accessibility, system theme behavior, and browser console/hydration checks remain unverified and are mandatory Phase 02 entry gates. Phase 02 requires explicit approval.
+Identity provider, deployment region, retention, subscriptions, user budgets, and reasoning-data policy are deferred. The SenseNova thinking-level selector will appear only after official parameters are verified in the provider integration phase. GitHub Actions is configured but has not run without a remote and push authorization. Playwright verified Phase 02 browser entry gates in installed Microsoft Edge; manual screen-reader and broader WCAG review remain open. Phase 03 requires explicit approval.

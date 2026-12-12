@@ -1,8 +1,10 @@
 # ELFI CHAT engineering instructions
 
-Product name: ELFI CHAT. Technical identifier: `elfi-chat`; packages use `@elfi-chat`. Phase 01 is authorized; Phase 02 requires explicit approval. The repository is a pnpm workspace with `apps/web` and `apps/api`; PostgreSQL is configured in `compose.yaml`. Do not commit or push without authorization.
+Product name: ELFI CHAT. Technical identifier: `elfi-chat`; packages use `@elfi-chat`. Phases 01 and 02 are implemented; Phase 03 requires explicit approval. The repository is a pnpm workspace with `apps/web` and `apps/api`; PostgreSQL is configured in `compose.yaml`. Do not commit or push without authorization.
 
-Phase 01 manual review confirmed desktop, light/dark themes, mobile layout and Menu navigation, API liveness, and PostgreSQL health. Theme persistence, keyboard accessibility, system theme behavior, and browser console/hydration checks are unverified mandatory Phase 02 entry gates.
+Phase 01 manual review confirmed desktop, light/dark themes, mobile layout and Menu navigation, API liveness, and PostgreSQL health. Phase 02 Playwright checks verified theme persistence, system preference, mobile keyboard drawer behavior, console/page errors, and reflow at five widths. Continue manual accessibility and visual review; automated browser checks alone do not establish WCAG compliance.
+
+Phase 02 design work: use semantic CSS tokens from `apps/web/src/app/globals.css`, preserve the ELFI mark and warm neutral/copper identity, keep interface text in the system sans and editorial display type limited to headings. Keep 44px control targets, visible focus, reduced motion, and honest empty states. Run `pnpm test:e2e` for appearance, navigation, console, and responsive browser checks; review screenshots and keyboard behavior manually before claiming WCAG compliance.
 
 Use Node.js 24 LTS and pnpm 12.29.0. Run `pnpm install --frozen-lockfile`, `pnpm format:check`, `pnpm lint`, `pnpm typecheck`, `pnpm test`, `pnpm db:validate`, `pnpm db:generate`, and `pnpm build` before declaring Phase 01 complete. Use `pnpm dev` for both apps after local `.env` files and PostgreSQL are prepared. Keep one root lockfile and exact package versions; review registry peers before updating.
 

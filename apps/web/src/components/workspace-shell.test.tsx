@@ -9,11 +9,14 @@ describe("workspace shell", () => {
     expect(html).toContain("ELFI CHAT");
     expect(html).toContain('aria-label="Conversation navigation"');
     expect(html).toContain(
-      "Your conversations will appear here when chat is available.",
+      "Conversations will appear here when chat is available.",
     );
     expect(html).toContain(
       '<option value="system" selected="">System</option>',
     );
     expect(html).not.toContain("Send message");
+    expect(html).toContain("Make room for curiosity.");
+    expect(html).toContain('aria-label="Collapse sidebar"');
+    expect(html).toContain('href="#main-content"');
   });
 });

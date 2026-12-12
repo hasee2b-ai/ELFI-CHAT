@@ -1,5 +1,7 @@
 # ELFI CHAT testing strategy and quality gates
 
+Phase 02 adds a focused Playwright suite using installed Microsoft Edge. `pnpm test:e2e` checks theme persistence, system appearance response, mobile keyboard drawer behavior, reduced motion, browser console/page errors, and horizontal reflow at 1920, 1366, 768, 390, and 320px. The screenshot inspector is a separate visual review; neither automated suite establishes full WCAG 2.2 AA compliance.
+
 Unit tests cover domain run transitions, capability filtering, quota settlement, and message branching. Integration tests use ephemeral PostgreSQL for owner-scoped queries, transactions, idempotency, active-run uniqueness, session/CSRF enforcement, migrations, and stream failure paths. Provider adapter tests use recorded synthetic frames matching the official documented shapes: reasoning, content, usage-only, `[DONE]`, malformed frames, timeout, and cancellation. They do not call a paid API. Playwright covers sign-in, send/stop, edit/regenerate, sidebar search, theme, keyboard, mobile layout, and error recovery against deterministic local stubs at the provider boundary.
 
 Accessibility checks combine automated axe rules with manual keyboard, screen-reader announcement, contrast, zoom, and reduced-motion review. Security checks include IDOR across two users, Markdown XSS payloads, CSRF, duplicate submissions, quota races, and log redaction. Performance checks measure first-token latency, active connections, DB queries, and a long conversation. Do not assert provider behavior from mocks.

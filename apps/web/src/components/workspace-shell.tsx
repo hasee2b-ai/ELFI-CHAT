@@ -4,21 +4,68 @@ import { useEffect, useRef, useState } from "react";
 
 type Theme = "system" | "light" | "dark";
 
+function Brand({ compact = false }: { compact?: boolean }) {
+  return (
+    <span className="brand" aria-label="ELFI CHAT">
+      <svg className="brand-mark" viewBox="0 0 32 32" aria-hidden="true">
+        <path d="M4 5h24M4 16h17M4 27h24M4 5v22" />
+        <path className="brand-mark-accent" d="M23 16h5" />
+      </svg>
+      {!compact && (
+        <span className="brand-name">
+          ELFI <strong>CHAT</strong>
+        </span>
+      )}
+    </span>
+  );
+}
+
+function AppearanceControl({
+  theme,
+  onChange,
+}: {
+  theme: Theme;
+  onChange: (theme: Theme) => void;
+}) {
+  return (
+    <label className="appearance-control">
+      <span>Appearance</span>
+      <select
+        value={theme}
+        onChange={(event) => {
+          const value = event.target.value;
+          if (value === "system" || value === "light" || value === "dark")
+            onChange(value);
+        }}
+      >
+        <option value="system">System</option>
+        <option value="light">Light</option>
+        <option value="dark">Dark</option>
+      </select>
+    </label>
+  );
+}
+
 export function WorkspaceShell() {
   const [theme, setTheme] = useState<Theme>("system");
   const [navigationOpen, setNavigationOpen] = useState(false);
+  const [collapsed, setCollapsed] = useState(false);
+  const [interactive, setInteractive] = useState(false);
   const menuButton = useRef<HTMLButtonElement>(null);
   const closeButton = useRef<HTMLButtonElement>(null);
+  const drawer = useRef<HTMLElement>(null);
+  const wasOpen = useRef(false);
 
   useEffect(() => {
     let active = true;
     queueMicrotask(() => {
       if (!active) return;
+      setInteractive(true);
       try {
         const stored = localStorage.getItem("elfi-theme");
         if (stored === "light" || stored === "dark") setTheme(stored);
       } catch {
-        // Browsers may disable storage; system preference remains available.
+        /* System preference remains available when storage is blocked. */
       }
     });
     return () => {
@@ -27,71 +74,108 @@ export function WorkspaceShell() {
   }, []);
 
   useEffect(() => {
-    if (!navigationOpen) return;
-    closeButton.current?.focus();
-    const closeOnEscape = (event: KeyboardEvent) => {
+    if (!navigationOpen) {
+      if (wasOpen.current) {
+        wasOpen.current = false;
+        const frame = requestAnimationFrame(() => menuButton.current?.focus());
+        return () => cancelAnimationFrame(frame);
+      }
+      return;
+    }
+    wasOpen.current = true;
+    const frame = requestAnimationFrame(() => closeButton.current?.focus());
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    function handleKey(event: KeyboardEvent) {
       if (event.key === "Escape") {
         setNavigationOpen(false);
-        menuButton.current?.focus();
       }
+      if (event.key !== "Tab") return;
+      const controls = drawer.current?.querySelectorAll<HTMLElement>(
+        "button:not([disabled]), select:not([disabled])",
+      );
+      if (!controls?.length) return;
+      const first = controls[0];
+      const last = controls[controls.length - 1];
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    }
+    window.addEventListener("keydown", handleKey);
+    return () => {
+      cancelAnimationFrame(frame);
+      document.body.style.overflow = previousOverflow;
+      window.removeEventListener("keydown", handleKey);
     };
-    window.addEventListener("keydown", closeOnEscape);
-    return () => window.removeEventListener("keydown", closeOnEscape);
   }, [navigationOpen]);
 
   function closeNavigation() {
     setNavigationOpen(false);
-    menuButton.current?.focus();
   }
-
   function chooseTheme(value: Theme) {
     setTheme(value);
-    if (value === "system") {
-      try {
-        localStorage.removeItem("elfi-theme");
-      } catch {
-        /* Storage can be unavailable. */
-      }
-      delete document.documentElement.dataset.theme;
-    } else {
-      try {
-        localStorage.setItem("elfi-theme", value);
-      } catch {
-        /* Keep the current page preference. */
-      }
-      document.documentElement.dataset.theme = value;
+    try {
+      if (value === "system") localStorage.removeItem("elfi-theme");
+      else localStorage.setItem("elfi-theme", value);
+    } catch {
+      /* Current page still honors the choice. */
     }
-  }
-
-  function handleThemeChange(value: string) {
-    if (value === "system" || value === "light" || value === "dark")
-      chooseTheme(value);
+    if (value === "system") delete document.documentElement.dataset.theme;
+    else document.documentElement.dataset.theme = value;
   }
 
   return (
-    <div className="workspace">
+    <div
+      className={`workspace ${collapsed ? "workspace-collapsed" : ""}`}
+      data-interactive={interactive}
+    >
+      <a className="skip-link" href="#main-content">
+        Skip to workspace
+      </a>
       <aside
+        ref={drawer}
         className={`sidebar ${navigationOpen ? "sidebar-open" : ""}`}
         aria-label="Conversation navigation"
+        role={navigationOpen ? "dialog" : undefined}
+        aria-modal={navigationOpen ? true : undefined}
       >
         <div className="sidebar-header">
-          <span className="wordmark">
-            ELFI <strong>CHAT</strong>
-          </span>
+          <Brand compact={collapsed && !navigationOpen} />
           <button
             ref={closeButton}
-            className="mobile-close"
+            className="icon-button mobile-close"
             type="button"
             onClick={closeNavigation}
+            aria-label="Close navigation"
           >
-            Close
+            ×
           </button>
         </div>
         <div className="sidebar-body">
-          <h2>Conversations</h2>
-          <p>Your conversations will appear here when chat is available.</p>
+          <div className="sidebar-section-label">Workspace</div>
+          {!collapsed && (
+            <>
+              <div className="sidebar-heading">Conversations</div>
+              <p>Conversations will appear here when chat is available.</p>
+            </>
+          )}
         </div>
-        <div className="sidebar-footer">A quieter place to think.</div>
+        <div className="sidebar-footer">
+          <span className="sidebar-footer-note">A quieter place to think.</span>
+          <button
+            className="icon-button collapse-button"
+            type="button"
+            aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
+            aria-expanded={!collapsed}
+            onClick={() => setCollapsed(!collapsed)}
+          >
+            {collapsed ? "→" : "←"}
+          </button>
+        </div>
       </aside>
       {navigationOpen && (
         <button
@@ -103,39 +187,52 @@ export function WorkspaceShell() {
       )}
       <main className="main" id="main-content" inert={navigationOpen}>
         <header className="topbar">
-          <button
-            ref={menuButton}
-            className="mobile-menu"
-            type="button"
-            aria-label="Open navigation"
-            aria-expanded={navigationOpen}
-            onClick={() => setNavigationOpen(true)}
-          >
-            Menu
-          </button>
-          <span className="topbar-title">ELFI CHAT</span>
-          <label className="theme-control">
-            Appearance{" "}
-            <select
-              aria-label="Appearance"
-              value={theme}
-              onChange={(event) => handleThemeChange(event.target.value)}
+          <div className="topbar-identity">
+            <button
+              ref={menuButton}
+              className="icon-button mobile-menu"
+              type="button"
+              aria-label="Open navigation"
+              aria-expanded={navigationOpen}
+              onClick={() => setNavigationOpen(true)}
             >
-              <option value="system">System</option>
-              <option value="light">Light</option>
-              <option value="dark">Dark</option>
-            </select>
-          </label>
+              <svg
+                viewBox="0 0 24 24"
+                width="20"
+                height="20"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.8"
+                aria-hidden="true"
+              >
+                <path d="M4 7h16M4 12h16M4 17h16" />
+              </svg>
+            </button>
+            <span className="topbar-title">
+              Workspace <span>/</span> Home
+            </span>
+          </div>
+          <AppearanceControl theme={theme} onChange={chooseTheme} />
         </header>
-        <div className="empty-state">
-          <div className="empty-rule" aria-hidden="true" />
-          <h1>A clear space for conversation.</h1>
+        <section className="empty-state" aria-labelledby="empty-title">
+          <div className="empty-intro">
+            <Brand />
+            <span>YOUR WORKSPACE</span>
+          </div>
+          <h1 id="empty-title">Make room for curiosity.</h1>
           <p>
-            ELFI CHAT is being prepared. Your conversations will live here when
-            the chat experience is ready.
+            A quieter, more thoughtful way to work with AI is coming to this
+            space.
           </p>
-          <span className="phase-note">Workspace foundation · Phase 01</span>
-        </div>
+          <div className="empty-baseline">
+            <span className="baseline-line" aria-hidden="true" />
+            <span>Chat is being prepared</span>
+          </div>
+        </section>
+        <footer className="workspace-footer">
+          <span>ELFI CHAT</span>
+          <span>Designed for clear thinking.</span>
+        </footer>
       </main>
     </div>
   );

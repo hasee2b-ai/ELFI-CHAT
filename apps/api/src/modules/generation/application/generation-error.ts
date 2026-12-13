@@ -1,0 +1,48 @@
+export type GenerationErrorCode =
+  | "INVALID_REQUEST"
+  | "GENERATION_UNAVAILABLE"
+  | "UNSUPPORTED_CAPABILITY"
+  | "PROVIDER_UNAVAILABLE"
+  | "PROVIDER_TIMEOUT"
+  | "QUOTA_EXCEEDED"
+  | "CONCURRENCY_LIMIT"
+  | "IDEMPOTENCY_CONFLICT"
+  | "DUPLICATE_REQUEST"
+  | "CAPACITY_EXCEEDED"
+  | "GENERATION_FAILED";
+
+const definitions: Record<
+  GenerationErrorCode,
+  { status: number; message: string }
+> = {
+  INVALID_REQUEST: { status: 400, message: "Invalid generation request" },
+  GENERATION_UNAVAILABLE: { status: 503, message: "Generation is unavailable" },
+  UNSUPPORTED_CAPABILITY: {
+    status: 422,
+    message: "Model capability is unavailable",
+  },
+  PROVIDER_UNAVAILABLE: { status: 503, message: "AI provider is unavailable" },
+  PROVIDER_TIMEOUT: { status: 504, message: "Generation timed out" },
+  QUOTA_EXCEEDED: { status: 429, message: "Request quota exceeded" },
+  CONCURRENCY_LIMIT: { status: 429, message: "Too many active generations" },
+  IDEMPOTENCY_CONFLICT: {
+    status: 409,
+    message: "Idempotency key conflicts with another request",
+  },
+  DUPLICATE_REQUEST: { status: 409, message: "Request was already submitted" },
+  CAPACITY_EXCEEDED: {
+    status: 503,
+    message: "Generation capacity is unavailable",
+  },
+  GENERATION_FAILED: { status: 502, message: "Generation failed" },
+};
+
+export class GenerationError extends Error {
+  readonly status: number;
+
+  constructor(readonly code: GenerationErrorCode) {
+    super(definitions[code].message);
+    this.name = "GenerationError";
+    this.status = definitions[code].status;
+  }
+}

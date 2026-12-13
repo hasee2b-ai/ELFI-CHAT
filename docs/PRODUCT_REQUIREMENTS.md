@@ -1,5 +1,9 @@
 # ELFI CHAT product requirements
 
+## Phase 04 delivery boundary
+
+The backend now has a provider-independent generation engine, explicit run lifecycle, bounded process-local safeguards, and a test-only exercised SSE writer. The production API still exposes no generation endpoint, and the frontend still states that AI responses are unavailable. SenseNova model entitlement, exact thinking controls, upstream cancellation behavior, and reasoning-data policy remain Phase 05 evidence gates. In-memory request counts are not token quotas or cost accounting.
+
 ## Phase 03 delivery boundary
 
 The approved core chat interface includes an editable multiline composer, honest generation-unavailable state, conversation transcript components, and safe Markdown/code presentation. The normal application makes no AI request and shows no fictional messages. Isolated test fixtures may exercise submission and message states. Provider-supported thinking controls remain required for a later phase, but the UI must hide them until exact parameters and model capabilities are verified.

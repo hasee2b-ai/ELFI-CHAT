@@ -1,0 +1,150 @@
+import type { IncomingMessage, ServerResponse } from "node:http";
+import { GenerationError } from "../application/generation-error.js";
+import type { GenerationEvent } from "../application/contracts.js";
+import type { GenerationLimits } from "../application/validation.js";
+import type {
+  GenerationEngine,
+  GenerationSession,
+  TrustedGenerationContext,
+} from "../application/generation-engine.js";
+
+const terminalEvents = new Set<GenerationEvent["type"]>([
+  "run.completed",
+  "run.cancelled",
+  "run.failed",
+]);
+
+/** Not mounted in AppModule. A future authenticated controller supplies trusted context. */
+export async function handleGenerationStream(
+  engine: GenerationEngine,
+  body: unknown,
+  context: TrustedGenerationContext,
+  request: IncomingMessage,
+  response: ServerResponse,
+  limits: GenerationLimits,
+  requestId: string,
+): Promise<void> {
+  let session: GenerationSession;
+  try {
+    session = engine.begin(body, context);
+  } catch (error: unknown) {
+    const safe =
+      error instanceof GenerationError
+        ? error
+        : new GenerationError("GENERATION_FAILED");
+    response.writeHead(safe.status, {
+      "Content-Type": "application/json; charset=utf-8",
+      "Cache-Control": "no-store",
+    });
+    response.end(
+      JSON.stringify({
+        error: { code: safe.code, message: safe.message, requestId },
+      }),
+    );
+    return;
+  }
+
+  const onDisconnect = () => {
+    if (!response.writableEnded) session.cancel();
+  };
+  request.on("aborted", onDisconnect);
+  response.on("close", onDisconnect);
+  try {
+    response.writeHead(200, {
+      "Content-Type": "text/event-stream; charset=utf-8",
+      "Cache-Control": "no-cache, no-transform",
+      Connection: "keep-alive",
+      "X-Accel-Buffering": "no",
+    });
+    response.flushHeaders();
+    if (request.aborted || response.destroyed) session.cancel();
+  } catch {
+    request.off("aborted", onDisconnect);
+    response.off("close", onDisconnect);
+    session.cancel();
+    response.destroy();
+    return;
+  }
+  let terminalSent = false;
+  let lastSequence = 0;
+  try {
+    for await (const event of session.events()) {
+      if (response.destroyed) break;
+      await writeFrame(response, event, limits);
+      lastSequence = event.sequence;
+      if (terminalEvents.has(event.type)) {
+        terminalSent = true;
+        break;
+      }
+    }
+    if (!terminalSent && !response.destroyed) {
+      const fallback: GenerationEvent = {
+        type: "run.failed",
+        runId: session.runId,
+        sequence: ++lastSequence,
+        code: "GENERATION_FAILED",
+      };
+      await writeFrame(response, fallback, limits);
+    }
+  } catch {
+    session.cancel();
+    if (!response.destroyed && !terminalSent) {
+      try {
+        const fallback: GenerationEvent = {
+          type: "run.failed",
+          runId: session.runId,
+          sequence: ++lastSequence,
+          code: "GENERATION_FAILED",
+        };
+        await writeFrame(response, fallback, limits);
+      } catch {
+        // A broken transport cannot deliver an error event; close it below.
+      }
+    }
+  } finally {
+    request.off("aborted", onDisconnect);
+    response.off("close", onDisconnect);
+    session.cancel();
+    if (!response.destroyed) response.end();
+  }
+}
+
+export function serializeSseEvent(event: GenerationEvent): string {
+  return `id: ${event.sequence}\nevent: ${event.type}\ndata: ${JSON.stringify({ version: 1, ...event })}\n\n`;
+}
+
+async function writeFrame(
+  response: ServerResponse,
+  event: GenerationEvent,
+  limits: GenerationLimits,
+): Promise<void> {
+  const frame = serializeSseEvent(event);
+  const bytes = Buffer.byteLength(frame, "utf8");
+  if (
+    bytes > limits.maxSseBufferBytes ||
+    response.writableLength + bytes > limits.maxSseBufferBytes
+  ) {
+    throw new GenerationError("CAPACITY_EXCEEDED");
+  }
+  if (response.write(frame, "utf8")) return;
+  await new Promise<void>((resolve, reject) => {
+    const cleanup = () => {
+      clearTimeout(timer);
+      response.off("drain", drained);
+      response.off("close", closed);
+      response.off("error", closed);
+    };
+    const drained = () => {
+      cleanup();
+      resolve();
+    };
+    const closed = () => {
+      cleanup();
+      reject(new Error("SSE transport closed"));
+    };
+    const timer = setTimeout(closed, limits.backpressureTimeoutMs);
+    response.once("drain", drained);
+    response.once("close", closed);
+    response.once("error", closed);
+  });
+}

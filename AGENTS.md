@@ -1,6 +1,8 @@
 # ELFI CHAT engineering instructions
 
-Product name: ELFI CHAT. Technical identifier: `elfi-chat`; packages use `@elfi-chat`. Phase 03 is approved for a local Git checkpoint; Phase 04 and later require explicit approval. The repository is a pnpm workspace with `apps/web` and `apps/api`; PostgreSQL is configured in `compose.yaml`. Do not commit or push without authorization.
+Product name: ELFI CHAT. Technical identifier: `elfi-chat`; packages use `@elfi-chat`. Phase 04 is completed locally; Phase 05 and later require explicit approval. The repository is a pnpm workspace with `apps/web` and `apps/api`; PostgreSQL is configured in `compose.yaml`. Do not commit or push without authorization.
+
+Phase 04 generation code lives under `apps/api/src/modules/generation` and is not registered in production `AppModule`. Keep test providers in test files, model catalogs empty until evidence is verified, and the frontend's Send action unavailable. Treat local idempotency, quotas, and concurrency as bounded process-local safeguards only. Never expose a generation route without a trusted server-side access boundary and ownership checks.
 
 Phase 03 interface contract: keep drafts and ephemeral generation state local to `features/chat`, inject `ChatService` only in isolated tests until secured backend services exist, and never show fixture assistant messages or a fake model/thinking control in the normal application. Do not persist chat text in local storage or expose unauthenticated live inference. Preserve the product-owner-approved order in `docs/ROADMAP.md`.
 

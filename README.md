@@ -2,11 +2,11 @@
 
 ELFI CHAT is an AI conversation workspace under phased development. The current Next.js app has a responsive chat layout, an editable multiline composer, and safe Markdown and code presentation. AI generation is unavailable: Send is disabled, drafts remain editable, and the normal app shows no fabricated conversation or response. The NestJS API currently provides liveness and PostgreSQL-backed readiness only.
 
-Phase 03 is approved and includes the centered empty conversation composition, separate scrollable active transcript, bottom composer, and right-aligned send action. Phase 04 has not started.
+Phase 03 is approved and includes the centered empty conversation composition, separate scrollable active transcript, bottom composer, and right-aligned send action. Phase 04 adds a provider-independent backend engine and SSE writer behind an unmounted access boundary. The running API still exposes only health endpoints; Phase 05 requires separate approval.
 
 ## Architecture and status
 
-`apps/web` owns the interface and a typed `ChatService` boundary used only by isolated tests. `apps/api` owns runtime validation, security middleware, health endpoints, and the future server-side AI boundary. PostgreSQL and Prisma are configured without application tables. Phase 04 adds secured backend generation services; Phase 05 investigates and integrates documented SenseNova capabilities; later phases add persistence and identity. See [architecture](docs/ARCHITECTURE.md), [security](docs/SECURITY.md), and the [approved roadmap](docs/ROADMAP.md).
+`apps/web` owns the interface and a typed `ChatService` boundary used only by isolated tests. `apps/api/src/modules/generation` contains the run lifecycle, request/provider validation, streaming engine, process-local safeguards, and SSE transport. It is not imported by production `AppModule`. PostgreSQL and Prisma remain configured without application tables. Phase 05 investigates documented SenseNova capabilities; later phases add persistence and identity. See [architecture](docs/ARCHITECTURE.md), [API design](docs/API_DESIGN.md), [security](docs/SECURITY.md), and the [approved roadmap](docs/ROADMAP.md).
 
 ## Prerequisites
 
@@ -33,4 +33,4 @@ If PowerShell refuses a `.ps1` shim, invoke the corresponding `.cmd`. If pnpm or
 
 ## Current limitations
 
-There is no live inference, authentication, saved conversation, billing, or model/thinking selector. Provider-supported thinking controls remain a product requirement, but they will appear only after the exact SenseNova parameters and model capabilities are verified. Identity provider, deployment region, retention, subscriptions, user budgets, and reasoning-data policy remain deferred. Phase 04 requires separate approval.
+There is no live inference, authentication, saved conversation, billing, or model/thinking selector. The test-only provider and HTTP harness are not available in the normal app. Local run, idempotency, concurrency, and request-window controls are process-local, reset on restart, and are not durable quotas or cost accounting. Provider-supported thinking controls remain a product requirement, but they will appear only after the exact SenseNova parameters and model capabilities are verified. Identity provider, deployment region, retention, subscriptions, user budgets, and reasoning-data policy remain deferred. Phase 05 requires separate approval.

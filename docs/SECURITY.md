@@ -1,5 +1,11 @@
 # ELFI CHAT security baseline
 
+## Phase 04 access boundary
+
+The generation engine and SSE writer are not registered in production `AppModule`; `/v1/.../runs` and cancellation paths remain 404. Test providers and a trusted fixture principal exist only in test files. CORS is not treated as authentication. No live provider key, test model, or mock response is served to the browser. An authorized Phase 05 local inference check must use a separately reviewed, disabled-by-default, server-side access boundary; it must not make a public unauthenticated paid endpoint.
+
+Request validation rejects extra fields, provider URLs, credentials, system-role messages, empty or oversized content, and malformed idempotency keys. Provider output is validated and bounded before transport. SSE JSON encoding prevents frame injection. Public errors use stable codes and omit raw provider bodies. The optional generation observer receives only run ID, provider identifier, status, and duration; no prompt, completion, credential, or reasoning text. Local idempotency, concurrency, and request-window quotas protect one process only and reset on restart. They do not provide ownership or billing guarantees.
+
 ## Trust and access
 
 All provider calls occur in Nest with `SENSENOVA_API_KEY` from a server secret store or local ignored `.env`; an example file may contain placeholders only. Validate required environment values at startup. Browser-safe contracts cannot import server code. Use server-managed sessions with HttpOnly, Secure, SameSite cookies, rotation on sign-in and privilege changes, short idle/absolute expiry, logout revocation, and CSRF protection for cookie-authenticated mutations. Restrict CORS to exact origins and credentials policy. Authentication choice remains open; avoid inventing an identity provider.

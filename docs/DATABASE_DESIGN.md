@@ -1,5 +1,7 @@
 # ELFI CHAT database design (planned)
 
+Phase 04 added no application models or migration. Its bounded in-memory run, idempotency, and request-window guards are temporary. Phase 06 must replace them with transactional, owner-scoped run reservations, durable idempotency and usage records, terminal reconciliation, and restart recovery before persisted conversations can be exposed.
+
 PostgreSQL is source of truth. Use UUID primary keys, UTC `timestamptz`, created/updated timestamps, explicit foreign keys, and additive Prisma migrations. Store content as text, not rendered HTML. Core tables:
 
 | Table                | Key fields and constraints                                                                                                                                                                                                                                |

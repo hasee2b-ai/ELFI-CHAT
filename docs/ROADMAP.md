@@ -20,9 +20,13 @@ Build the real editable composer, honest empty chat, reusable transcript and mes
 
 Approved after Phase 03R visual refinement. The empty workspace is a compact centered group; the active transcript scrolls above a bottom composer, with a right-aligned send action. Browser screenshots and automated checks were reviewed. Manual screen-reader, text-zoom, and physical mobile-keyboard review remain open; no comprehensive WCAG 2.2 AA claim is made.
 
-## 04 — Backend application services and generation infrastructure
+## 04 — Backend application services and generation infrastructure (completed)
 
-Define secured application use cases, run lifecycle, bounded streaming transport, cancellation, idempotency, quotas, and provider-independent ports. No publicly exposed unauthenticated inference endpoint. Acceptance: deterministic state-transition, concurrency, cancellation, quota and error-path tests. Requires separate authorization.
+Define secured application use cases, run lifecycle, bounded streaming transport, cancellation, idempotency, quotas, and provider-independent ports. No publicly exposed unauthenticated inference endpoint. Acceptance: deterministic state-transition, concurrency, cancellation, quota and error-path tests. Phase 04 was separately authorized; Phase 05 requires separate authorization.
+
+Implementation boundary: a provider-independent engine, validated text requests and provider events, run lifecycle, local admission, timeout and cancellation propagation, versioned SSE writer, and isolated test HTTP harness. The feature is not mounted in production; no model catalog entry or AI adapter is configured. Process-local controls are temporary and do not provide durable/distributed guarantees. Phase 05 still requires separate authorization.
+
+The Phase 04 implementation and verification report was approved for a local Git checkpoint. The production API remains limited to health endpoints; approval of this phase does not authorize live provider integration or public inference.
 
 ## 05 — SenseNova integration and verified thinking controls
 

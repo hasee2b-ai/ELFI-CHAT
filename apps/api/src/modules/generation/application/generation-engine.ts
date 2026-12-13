@@ -1,0 +1,301 @@
+import { createHash, randomUUID } from "node:crypto";
+import { GenerationError } from "./generation-error.js";
+import {
+  parseGenerationRequest,
+  parseIdempotencyKey,
+  parseProviderEvent,
+} from "./validation.js";
+import { RunLifecycle, isTerminal } from "../domain/run-state.js";
+import type { RunStatus } from "../domain/run-state.js";
+import type { GenerationLimits } from "./validation.js";
+import type {
+  AIProvider,
+  GenerationEvent,
+  GenerationObserver,
+  GenerationRequest,
+  ModelCatalog,
+  RunAdmission,
+} from "./contracts.js";
+
+export interface TrustedGenerationContext {
+  /** Set by trusted server composition, never read from an HTTP identity header. */
+  readonly principalId: string;
+  readonly idempotencyKey: unknown;
+  readonly signal?: AbortSignal;
+}
+
+export class GenerationEngine {
+  private readonly sessions = new Set<GenerationSession>();
+
+  constructor(
+    private readonly provider: AIProvider | undefined,
+    private readonly models: ModelCatalog,
+    private readonly admission: RunAdmission,
+    private readonly limits: GenerationLimits,
+    private readonly observer?: GenerationObserver,
+  ) {}
+
+  begin(body: unknown, context: TrustedGenerationContext): GenerationSession {
+    if (
+      typeof context.principalId !== "string" ||
+      !context.principalId.trim() ||
+      context.principalId.length > 128
+    )
+      throw new GenerationError("INVALID_REQUEST");
+    const request = parseGenerationRequest(body, this.limits);
+    const key = parseIdempotencyKey(context.idempotencyKey);
+    if (!this.provider) throw new GenerationError("GENERATION_UNAVAILABLE");
+    const capabilities = this.models.get(request.modelId);
+    if (
+      !capabilities ||
+      !capabilities.streaming ||
+      !capabilities.inputModalities.includes("text")
+    ) {
+      throw new GenerationError("UNSUPPORTED_CAPABILITY");
+    }
+    const fingerprint = createHash("sha256")
+      .update(JSON.stringify(request))
+      .digest("hex");
+    const release = this.admission.reserve(
+      context.principalId,
+      key,
+      fingerprint,
+    );
+    const session = new GenerationSession(
+      randomUUID(),
+      request,
+      this.provider,
+      this.limits,
+      release,
+      () => this.sessions.delete(session),
+      this.observer,
+      context.signal,
+    );
+    this.sessions.add(session);
+    if (context.signal?.aborted) session.cancel();
+    return session;
+  }
+
+  shutdown(): void {
+    for (const session of this.sessions) session.cancel();
+  }
+
+  get activeCount(): number {
+    return this.sessions.size;
+  }
+}
+
+export class GenerationSession {
+  private readonly lifecycle = new RunLifecycle();
+  private readonly abortController = new AbortController();
+  private readonly startedAt = performance.now();
+  private readonly deadline: ReturnType<typeof setTimeout>;
+  private stallTimer?: ReturnType<typeof setTimeout>;
+  private iterator?: AsyncIterator<unknown>;
+  private consumed = false;
+  private finished = false;
+  private sequence = 0;
+
+  constructor(
+    readonly runId: string,
+    private readonly request: GenerationRequest,
+    private readonly provider: AIProvider,
+    private readonly limits: GenerationLimits,
+    private readonly release: () => void,
+    private readonly onFinish: () => void,
+    private readonly observer?: GenerationObserver,
+    externalSignal?: AbortSignal,
+  ) {
+    this.deadline = setTimeout(() => this.timeout(), limits.overallTimeoutMs);
+    this.deadline.unref?.();
+    if (externalSignal) {
+      if (!externalSignal.aborted)
+        externalSignal.addEventListener("abort", this.cancelFromExternal, {
+          once: true,
+        });
+      this.externalSignal = externalSignal;
+    }
+  }
+
+  private readonly cancelFromExternal = () => this.cancel();
+  private externalSignal?: AbortSignal;
+
+  get status(): RunStatus {
+    return this.lifecycle.status;
+  }
+
+  private currentStatus(): RunStatus {
+    return this.lifecycle.status;
+  }
+
+  cancel(): boolean {
+    if (!this.lifecycle.requestCancellation()) return false;
+    this.abortController.abort("cancelled");
+    this.transition("cancelled");
+    this.finish();
+    return true;
+  }
+
+  private timeout(): void {
+    if (isTerminal(this.status)) return;
+    this.transition("timed_out");
+    this.abortController.abort("timeout");
+    this.finish();
+  }
+
+  private transition(next: RunStatus): void {
+    if (this.lifecycle.transition(next)) {
+      this.record(next);
+    }
+  }
+
+  private record(status: string): void {
+    try {
+      this.observer?.record({
+        runId: this.runId,
+        providerId: this.provider.id,
+        status,
+        durationMs: Math.round(performance.now() - this.startedAt),
+      });
+    } catch {
+      // Telemetry failure must not strand a run reservation.
+    }
+  }
+
+  private finish(): void {
+    if (this.finished) return;
+    this.finished = true;
+    clearTimeout(this.deadline);
+    if (this.stallTimer) clearTimeout(this.stallTimer);
+    this.externalSignal?.removeEventListener("abort", this.cancelFromExternal);
+    this.release();
+    this.onFinish();
+  }
+
+  private event<T extends Omit<GenerationEvent, "runId" | "sequence">>(
+    value: T,
+  ): T & { runId: string; sequence: number } {
+    return { ...value, runId: this.runId, sequence: ++this.sequence };
+  }
+
+  async *events(): AsyncGenerator<GenerationEvent> {
+    if (this.consumed) throw new GenerationError("DUPLICATE_REQUEST");
+    this.consumed = true;
+    if (this.status === "cancelled") {
+      yield this.event({ type: "run.cancelled" });
+      return;
+    }
+    if (this.status === "timed_out") {
+      yield this.event({ type: "run.failed", code: "PROVIDER_TIMEOUT" });
+      return;
+    }
+    try {
+      this.transition("running");
+      yield this.event({ type: "run.started" });
+      if (this.currentStatus() === "cancelled") {
+        yield this.event({ type: "run.cancelled" });
+        return;
+      }
+      if (this.currentStatus() === "timed_out") {
+        yield this.event({ type: "run.failed", code: "PROVIDER_TIMEOUT" });
+        return;
+      }
+      this.iterator = this.provider
+        .stream({ ...this.request, signal: this.abortController.signal })
+        [Symbol.asyncIterator]();
+      let outputChars = 0;
+      let providerEvents = 0;
+      while (this.status === "running") {
+        this.stallTimer = setTimeout(
+          () => this.timeout(),
+          this.limits.stallTimeoutMs,
+        );
+        this.stallTimer.unref?.();
+        const next = await nextOrAbort(
+          this.iterator.next(),
+          this.abortController.signal,
+        );
+        clearTimeout(this.stallTimer);
+        this.stallTimer = undefined;
+        if (next.done || this.status !== "running") break;
+        providerEvents++;
+        if (providerEvents > this.limits.maxProviderEvents)
+          throw new GenerationError("GENERATION_FAILED");
+        const item = parseProviderEvent(next.value, this.limits);
+        if (item.type === "text_delta") {
+          outputChars += item.text.length;
+          if (outputChars > this.limits.maxOutputChars)
+            throw new GenerationError("GENERATION_FAILED");
+          yield this.event({ type: "message.delta", content: item.text });
+        } else {
+          yield this.event({
+            type: "usage",
+            ...(item.inputTokens === undefined
+              ? {}
+              : { inputTokens: item.inputTokens }),
+            ...(item.outputTokens === undefined
+              ? {}
+              : { outputTokens: item.outputTokens }),
+          });
+        }
+      }
+      if (this.status === "running") {
+        this.transition("completed");
+        this.finish();
+        yield this.event({ type: "run.completed" });
+      } else if (this.currentStatus() === "cancelled") {
+        yield this.event({ type: "run.cancelled" });
+      } else if (this.currentStatus() === "timed_out") {
+        yield this.event({ type: "run.failed", code: "PROVIDER_TIMEOUT" });
+      }
+    } catch (error: unknown) {
+      if (this.currentStatus() === "cancelled") {
+        yield this.event({ type: "run.cancelled" });
+      } else if (this.currentStatus() === "timed_out") {
+        yield this.event({ type: "run.failed", code: "PROVIDER_TIMEOUT" });
+      } else if (!isTerminal(this.status)) {
+        const code =
+          error instanceof GenerationError && error.code === "GENERATION_FAILED"
+            ? "GENERATION_FAILED"
+            : "PROVIDER_UNAVAILABLE";
+        this.transition("failed");
+        this.finish();
+        yield this.event({ type: "run.failed", code });
+      }
+    } finally {
+      if (!isTerminal(this.status)) {
+        this.cancel();
+      }
+      this.finish();
+      if (this.iterator?.return && this.status !== "completed") {
+        void Promise.resolve(this.iterator.return()).catch(() => {
+          this.record("cleanup_failed");
+        });
+      }
+    }
+  }
+}
+
+async function nextOrAbort<T>(
+  pending: Promise<T>,
+  signal: AbortSignal,
+): Promise<T> {
+  if (signal.aborted) throw new Error("Generation aborted");
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      signal.removeEventListener("abort", onAbort);
+      reject(new Error("Generation aborted"));
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    pending.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (error: unknown) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(error);
+      },
+    );
+  });
+}

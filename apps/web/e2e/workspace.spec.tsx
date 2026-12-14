@@ -11,12 +11,14 @@ test("appearance persists and system follows the operating system", async ({
     "data-interactive",
     "true",
   );
-  const appearance = page.getByLabel("Appearance");
-  await appearance.selectOption("dark");
+  await page.getByRole("button", { name: "Switch to dark mode" }).click();
   await page.reload();
-  await expect(appearance).toHaveValue("dark");
+  await expect(
+    page.getByRole("button", { name: "Switch to light mode" }),
+  ).toBeVisible();
   await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
-  await appearance.selectOption("system");
+  await page.getByRole("button", { name: "Appearance options" }).click();
+  await page.getByRole("menuitemradio", { name: "System" }).click();
   await page.emulateMedia({ colorScheme: "dark" });
   await expect
     .poll(() =>
@@ -33,6 +35,44 @@ test("appearance persists and system follows the operating system", async ({
         .evaluate((element) => getComputedStyle(element).colorScheme),
     )
     .toBe("light");
+});
+
+test("theme control works by keyboard without View Transitions", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(Document.prototype, "startViewTransition", {
+      value: undefined,
+      configurable: true,
+    });
+  });
+  await page.goto("/");
+  const toggle = page.getByRole("button", { name: "Switch to dark mode" });
+  await toggle.focus();
+  await page.keyboard.press("Enter");
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+  await page.keyboard.press("Space");
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+  await page.getByRole("button", { name: "Appearance options" }).click();
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("menu", { name: "Appearance" })).toHaveCount(0);
+});
+
+test("rapid theme activation stays consistent with reduced motion", async ({
+  page,
+}) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto("/");
+  const toggle = page.locator(".theme-toggle");
+  await toggle.click();
+  await toggle.click();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+  await expect(page.locator("html")).not.toHaveAttribute(
+    "data-theme-transition",
+    "active",
+  );
 });
 
 test("mobile drawer restores keyboard focus and page has no browser errors", async ({
@@ -252,10 +292,14 @@ for (const width of [1920, 1366, 768, 390, 320]) {
         path: `test-results/elfi-${width}-light.png`,
         fullPage: true,
       });
-      await page.getByLabel("Appearance").selectOption("dark");
+      await page.getByRole("button", { name: "Switch to dark mode" }).click();
       await expect(page.locator(".composer")).toHaveCSS(
         "background-color",
         "rgb(34, 34, 32)",
+      );
+      await expect(page.locator("html")).not.toHaveAttribute(
+        "data-theme-transition",
+        "active",
       );
       await page.screenshot({
         path: `test-results/elfi-${width}-dark.png`,

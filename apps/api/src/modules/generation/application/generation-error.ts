@@ -3,6 +3,9 @@ export type GenerationErrorCode =
   | "GENERATION_UNAVAILABLE"
   | "UNSUPPORTED_CAPABILITY"
   | "PROVIDER_UNAVAILABLE"
+  | "PROVIDER_AUTH_FAILED"
+  | "PROVIDER_ACCESS_DENIED"
+  | "PROVIDER_RATE_LIMITED"
   | "PROVIDER_TIMEOUT"
   | "QUOTA_EXCEEDED"
   | "CONCURRENCY_LIMIT"
@@ -22,6 +25,18 @@ const definitions: Record<
     message: "Model capability is unavailable",
   },
   PROVIDER_UNAVAILABLE: { status: 503, message: "AI provider is unavailable" },
+  PROVIDER_AUTH_FAILED: {
+    status: 502,
+    message: "AI provider credentials were rejected",
+  },
+  PROVIDER_ACCESS_DENIED: {
+    status: 502,
+    message: "AI provider access was denied",
+  },
+  PROVIDER_RATE_LIMITED: {
+    status: 429,
+    message: "AI provider rate limit was reached",
+  },
   PROVIDER_TIMEOUT: { status: 504, message: "Generation timed out" },
   QUOTA_EXCEEDED: { status: 429, message: "Request quota exceeded" },
   CONCURRENCY_LIMIT: { status: 429, message: "Too many active generations" },

@@ -1,5 +1,9 @@
 # ELFI CHAT product requirements
 
+## Phase 05 evidence gate
+
+Phase 05 uses one explicitly configured, publicly documented SenseNova preview model in a protected local session. An authorized international live request verified account access and incremental answer text for `sensenova-6.8-flash-lite`; that request provided no usage event. The mandatory thinking-level selector remains outstanding: the consulted official guides do not document an exact request field and allowed values, so no selector or guessed parameter is presented. Chat state remains temporary and is not persisted across reloads. No public production inference is enabled.
+
 ## Phase 04 delivery boundary
 
 The backend now has a provider-independent generation engine, explicit run lifecycle, bounded process-local safeguards, and a test-only exercised SSE writer. The production API still exposes no generation endpoint, and the frontend still states that AI responses are unavailable. SenseNova model entitlement, exact thinking controls, upstream cancellation behavior, and reasoning-data policy remain Phase 05 evidence gates. In-memory request counts are not token quotas or cost accounting.

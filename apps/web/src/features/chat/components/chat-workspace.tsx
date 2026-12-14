@@ -1,15 +1,23 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import type { ChatMessage, ChatService, GenerationState } from "../types";
+import { ChatServiceFailure } from "../types";
+import type {
+  ChatMessage,
+  ChatModel,
+  ChatService,
+  GenerationState,
+} from "../types";
 import { MessageComposer } from "./message-composer";
 import { MessageTranscript } from "./message-transcript";
 
 export function ChatWorkspace({
   service,
+  models,
   resetVersion,
 }: {
   service?: ChatService;
+  models?: readonly ChatModel[];
   resetVersion: number;
 }) {
   const [draft, setDraft] = useState("");
@@ -17,7 +25,21 @@ export function ChatWorkspace({
   const [generation, setGeneration] = useState<GenerationState>({
     status: "idle",
   });
+  const [usage, setUsage] = useState<{
+    inputTokens?: number;
+    outputTokens?: number;
+    totalTokens?: number;
+  }>();
   const pending = useRef(false);
+  const activeAbort = useRef<AbortController | null>(null);
+  const [selectedModelId, setSelectedModelId] = useState(models?.[0]?.id);
+  const effectiveModelId = models?.length
+    ? models.some((model) => model.id === selectedModelId)
+      ? selectedModelId
+      : models[0].id
+    : undefined;
+  const transcriptScroll = useRef<HTMLDivElement>(null);
+  const followTranscript = useRef(true);
   const previousReset = useRef(resetVersion);
 
   useEffect(() => {
@@ -26,108 +48,208 @@ export function ChatWorkspace({
     if (!pending.current) {
       setMessages([]);
       setGeneration({ status: "idle" });
+      setUsage(undefined);
     }
   }, [resetVersion]);
+
+  useEffect(() => {
+    const element = transcriptScroll.current;
+    if (element && followTranscript.current)
+      element.scrollTop = element.scrollHeight;
+  }, [messages]);
 
   async function submit() {
     if (!service || pending.current || !draft.trim()) return;
     pending.current = true;
+    followTranscript.current = true;
     const text = draft;
     const messageId = crypto.randomUUID();
+    const assistantId = crypto.randomUUID();
+    const startedAt = performance.now();
+    const elapsedSeconds = () =>
+      Math.max(0, (performance.now() - startedAt) / 1000);
+    const abort = new AbortController();
+    activeAbort.current = abort;
+    let accepted = false;
+    let terminalReceived = false;
+    let firstTextSeconds: number | undefined;
+    const history = messages
+      .filter((item) => item.status === "completed")
+      .map((item) => ({ role: item.role, content: item.content }));
     setMessages((current) => [
       ...current,
       { id: messageId, role: "user", content: text, status: "completed" },
+      {
+        id: assistantId,
+        role: "assistant",
+        content: "",
+        status: "streaming",
+        timing: { startedAt },
+      },
     ]);
     setDraft("");
-    setGeneration({ status: "submitting", messageId });
+    setUsage(undefined);
+    setGeneration({ status: "submitting", messageId: assistantId });
     try {
-      await service.submit(text, (event) => {
-        if (event.type === "delta") {
-          setGeneration({ status: "streaming", messageId: event.messageId });
-          setMessages((current) => {
-            const existing = current.find(
-              (item) => item.id === event.messageId,
+      await service.submit(
+        text,
+        (event) => {
+          if (event.type === "accepted") {
+            accepted = true;
+            return;
+          }
+          if (event.type === "usage") {
+            setUsage({
+              inputTokens: event.inputTokens,
+              outputTokens: event.outputTokens,
+              totalTokens: event.totalTokens,
+            });
+            return;
+          }
+          if (event.type === "delta") {
+            if (!event.content) return;
+            accepted = true;
+            firstTextSeconds ??= elapsedSeconds();
+            setGeneration({ status: "streaming", messageId: assistantId });
+            setMessages((current) => {
+              return current.map((item) =>
+                item.id === assistantId && item.role === "assistant"
+                  ? {
+                      ...item,
+                      content: item.content + event.content,
+                      timing: {
+                        startedAt,
+                        firstTextSeconds,
+                      },
+                    }
+                  : item,
+              );
+            });
+          } else {
+            accepted = true;
+            terminalReceived = true;
+            const status =
+              event.type === "completed"
+                ? "completed"
+                : event.type === "interrupted"
+                  ? "interrupted"
+                  : "failed";
+            setMessages((current) =>
+              current.map((item) =>
+                item.id === assistantId && item.role === "assistant"
+                  ? {
+                      ...item,
+                      status,
+                      ...(event.type === "failed"
+                        ? { errorReason: event.reason }
+                        : {}),
+                      timing: {
+                        startedAt,
+                        firstTextSeconds,
+                        totalSeconds: elapsedSeconds(),
+                      },
+                    }
+                  : item,
+              ),
             );
-            return existing
-              ? current.map((item) =>
-                  item.id === event.messageId && item.role === "assistant"
-                    ? { ...item, content: item.content + event.content }
-                    : item,
-                )
-              : [
-                  ...current,
-                  {
-                    id: event.messageId,
-                    role: "assistant",
-                    content: event.content,
-                    status: "streaming",
+            setGeneration(
+              event.type === "completed"
+                ? { status: "completed", messageId: assistantId }
+                : event.type === "interrupted"
+                  ? { status: "cancelled", messageId: assistantId }
+                  : {
+                      status: "failed",
+                      messageId: assistantId,
+                      reason: event.reason,
+                    },
+            );
+          }
+        },
+        effectiveModelId
+          ? {
+              modelId: effectiveModelId,
+              messages: [...history, { role: "user", content: text }],
+              signal: abort.signal,
+            }
+          : undefined,
+      );
+      if (!terminalReceived)
+        throw new ChatServiceFailure("Response ended unexpectedly.");
+    } catch (error: unknown) {
+      if (terminalReceived) return;
+      if (abort.signal.aborted) {
+        setMessages((current) =>
+          current.map((item) =>
+            item.id === assistantId && item.role === "assistant"
+              ? {
+                  ...item,
+                  status: "interrupted",
+                  timing: {
+                    startedAt,
+                    firstTextSeconds,
+                    totalSeconds: elapsedSeconds(),
                   },
-                ];
-          });
-        } else {
-          const status =
-            event.type === "completed"
-              ? "completed"
-              : event.type === "interrupted"
-                ? "interrupted"
-                : "failed";
-          setMessages((current) =>
-            current.some((item) => item.id === event.messageId)
-              ? current.map((item) =>
-                  item.id === event.messageId && item.role === "assistant"
-                    ? { ...item, status }
-                    : item,
-                )
-              : [
-                  ...current,
-                  {
-                    id: event.messageId,
-                    role: "assistant",
-                    content: "",
-                    status,
-                  },
-                ],
-          );
-          setGeneration(
-            event.type === "completed"
-              ? { status: "completed", messageId: event.messageId }
-              : {
-                  status: "failed",
-                  messageId: event.messageId,
-                  reason: event.reason,
-                },
-          );
-        }
-      });
-    } catch {
-      setMessages((current) => {
-        const partial = current.findLast(
-          (item) => item.role === "assistant" && item.status === "streaming",
+                }
+              : item,
+          ),
         );
-        return partial
-          ? current.map((item) =>
-              item.id === partial.id && item.role === "assistant"
-                ? { ...item, status: "failed" }
-                : item,
-            )
-          : [
-              ...current,
-              {
-                id: `failed-${messageId}`,
-                role: "assistant",
-                content: "",
+        setGeneration({ status: "cancelled", messageId: assistantId });
+        return;
+      }
+      const reason =
+        error instanceof ChatServiceFailure
+          ? error.message
+          : "Response could not be completed";
+      if (!accepted) {
+        setMessages((current) =>
+          current.filter(
+            (item) => item.id !== messageId && item.id !== assistantId,
+          ),
+        );
+        setDraft((current) => current || text);
+        setGeneration({
+          status: "failed",
+          messageId,
+          reason: `${reason.endsWith(".") ? reason : `${reason}.`} Your draft was kept.`,
+        });
+        return;
+      }
+      setMessages((current) =>
+        current.map((item) =>
+          item.id === assistantId && item.role === "assistant"
+            ? {
+                ...item,
                 status: "failed",
-              },
-            ];
-      });
-      setGeneration({
-        status: "failed",
-        messageId,
-        reason: "Response could not be completed",
-      });
+                errorReason: reason,
+                timing: {
+                  startedAt,
+                  firstTextSeconds,
+                  totalSeconds: elapsedSeconds(),
+                },
+              }
+            : item,
+        ),
+      );
+      setGeneration({ status: "failed", messageId: assistantId, reason });
     } finally {
       pending.current = false;
+      activeAbort.current = null;
     }
+  }
+
+  function stop() {
+    if (
+      !pending.current ||
+      !activeAbort.current ||
+      activeAbort.current.signal.aborted
+    )
+      return;
+    setGeneration((current) =>
+      current.status === "submitting" || current.status === "streaming"
+        ? { status: "cancelling", messageId: current.messageId }
+        : current,
+    );
+    activeAbort.current.abort();
   }
 
   return (
@@ -135,7 +257,16 @@ export function ChatWorkspace({
       className={`chat-workspace ${messages.length ? "chat-active" : "chat-empty"}`}
     >
       {messages.length ? (
-        <div className="transcript-scroll">
+        <div
+          className="transcript-scroll"
+          ref={transcriptScroll}
+          onScroll={(event) => {
+            const element = event.currentTarget;
+            followTranscript.current =
+              element.scrollHeight - element.scrollTop - element.clientHeight <
+              80;
+          }}
+        >
           <MessageTranscript messages={messages} />
         </div>
       ) : (
@@ -155,12 +286,44 @@ export function ChatWorkspace({
           void submit();
         }}
         available={Boolean(service)}
+        models={models}
+        selectedModelId={effectiveModelId}
+        onModelChange={setSelectedModelId}
+        onStop={stop}
         busy={
           generation.status === "submitting" ||
           generation.status === "streaming" ||
           generation.status === "cancelling"
         }
       />
+      {generation.status === "failed" &&
+        !messages.some(
+          (message) =>
+            message.role === "assistant" &&
+            message.id === generation.messageId &&
+            message.errorReason,
+        ) && (
+          <p className="chat-error" role="alert">
+            {generation.reason}
+          </p>
+        )}
+      {usage &&
+        (usage.inputTokens !== undefined ||
+          usage.outputTokens !== undefined ||
+          usage.totalTokens !== undefined) && (
+          <p className="chat-usage">
+            {usage.inputTokens !== undefined
+              ? `${usage.inputTokens} input tokens`
+              : "Input usage unavailable"}
+            {" · "}
+            {usage.outputTokens !== undefined
+              ? `${usage.outputTokens} output tokens`
+              : "Output usage unavailable"}
+            {usage.totalTokens !== undefined
+              ? ` · ${usage.totalTokens} total tokens`
+              : ""}
+          </p>
+        )}
     </div>
   );
 }

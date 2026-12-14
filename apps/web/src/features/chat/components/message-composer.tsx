@@ -2,6 +2,7 @@
 
 import { useEffect, useRef } from "react";
 import type { ChangeEvent, KeyboardEvent } from "react";
+import type { ChatModel } from "../types";
 
 interface MessageComposerProps {
   value: string;
@@ -9,6 +10,10 @@ interface MessageComposerProps {
   onSubmit: () => void;
   available: boolean;
   busy: boolean;
+  onStop?: () => void;
+  models?: readonly ChatModel[];
+  selectedModelId?: string;
+  onModelChange?: (id: string) => void;
 }
 
 export function canSubmit(
@@ -25,6 +30,10 @@ export function MessageComposer({
   onSubmit,
   available,
   busy,
+  onStop,
+  models,
+  selectedModelId,
+  onModelChange,
 }: MessageComposerProps) {
   const textarea = useRef<HTMLTextAreaElement>(null);
   const ready = canSubmit(value, available, busy);
@@ -71,31 +80,79 @@ export function MessageComposer({
           aria-describedby="composer-notice"
         />
         <div className="composer-actions">
+          {models && models.length === 1 && (
+            <span
+              className="composer-model"
+              aria-label={`Model: ${models[0].name}`}
+            >
+              {models[0].name}
+              {models[0].preview ? " · Preview" : ""}
+            </span>
+          )}
+          {models && models.length > 1 && (
+            <label className="composer-model-select">
+              Model
+              <select
+                value={selectedModelId}
+                onChange={(event) => onModelChange?.(event.target.value)}
+              >
+                {models.map((model) => (
+                  <option key={model.id} value={model.id}>
+                    {model.name}
+                    {model.preview ? " · Preview" : ""}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
           <span className="composer-hint">
             Enter to send · Shift + Enter for a new line
           </span>
-          <button
-            className="send-button"
-            type="button"
-            aria-label="Send message"
-            disabled={!ready}
-            onClick={onSubmit}
-          >
-            <svg
-              viewBox="0 0 24 24"
-              width="18"
-              height="18"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.8"
-              aria-hidden="true"
+          {busy && onStop ? (
+            <button
+              className="send-button stop-button"
+              type="button"
+              aria-label="Stop response"
+              onClick={onStop}
             >
-              <path d="M12 19V5m0 0-6 6m6-6 6 6" />
-            </svg>
-          </button>
+              <svg
+                viewBox="0 0 24 24"
+                width="18"
+                height="18"
+                fill="currentColor"
+                aria-hidden="true"
+              >
+                <rect x="5" y="5" width="14" height="14" rx="1" />
+              </svg>
+            </button>
+          ) : (
+            <button
+              className="send-button"
+              type="button"
+              aria-label="Send message"
+              disabled={!ready}
+              onClick={onSubmit}
+            >
+              <svg
+                viewBox="0 0 24 24"
+                width="18"
+                height="18"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.8"
+                aria-hidden="true"
+              >
+                <path d="M12 19V5m0 0-6 6m6-6 6 6" />
+              </svg>
+            </button>
+          )}
         </div>
       </div>
-      <p className="composer-notice" id="composer-notice" role="status">
+      <p
+        className="composer-notice"
+        id="composer-notice"
+        role={available ? undefined : "status"}
+      >
         {available
           ? busy
             ? "Preparing response…"

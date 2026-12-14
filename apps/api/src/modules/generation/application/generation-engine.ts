@@ -236,6 +236,9 @@ export class GenerationSession {
             ...(item.outputTokens === undefined
               ? {}
               : { outputTokens: item.outputTokens }),
+            ...(item.totalTokens === undefined
+              ? {}
+              : { totalTokens: item.totalTokens }),
           });
         }
       }
@@ -255,8 +258,12 @@ export class GenerationSession {
         yield this.event({ type: "run.failed", code: "PROVIDER_TIMEOUT" });
       } else if (!isTerminal(this.status)) {
         const code =
-          error instanceof GenerationError && error.code === "GENERATION_FAILED"
-            ? "GENERATION_FAILED"
+          error instanceof GenerationError &&
+          (error.code === "GENERATION_FAILED" ||
+            error.code === "PROVIDER_AUTH_FAILED" ||
+            error.code === "PROVIDER_ACCESS_DENIED" ||
+            error.code === "PROVIDER_RATE_LIMITED")
+            ? error.code
             : "PROVIDER_UNAVAILABLE";
         this.transition("failed");
         this.finish();

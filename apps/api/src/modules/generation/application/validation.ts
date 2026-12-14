@@ -141,13 +141,20 @@ export function parseProviderEvent(
     return { type: "text_delta", text: value.text };
   }
   if (value.type === "usage") {
-    if (!exactKeys(value, ["type", "inputTokens", "outputTokens"]))
+    if (
+      !exactKeys(value, ["type", "inputTokens", "outputTokens", "totalTokens"])
+    )
       throw new GenerationError("GENERATION_FAILED");
     const inputTokens = value.inputTokens;
     const outputTokens = value.outputTokens;
-    if (inputTokens === undefined && outputTokens === undefined)
+    const totalTokens = value.totalTokens;
+    if (
+      inputTokens === undefined &&
+      outputTokens === undefined &&
+      totalTokens === undefined
+    )
       throw new GenerationError("GENERATION_FAILED");
-    for (const count of [inputTokens, outputTokens]) {
+    for (const count of [inputTokens, outputTokens, totalTokens]) {
       if (
         count !== undefined &&
         (typeof count !== "number" || !Number.isSafeInteger(count) || count < 0)
@@ -159,6 +166,7 @@ export function parseProviderEvent(
       type: "usage",
       ...(typeof inputTokens === "number" ? { inputTokens } : {}),
       ...(typeof outputTokens === "number" ? { outputTokens } : {}),
+      ...(typeof totalTokens === "number" ? { totalTokens } : {}),
     };
   }
   throw new GenerationError("GENERATION_FAILED");

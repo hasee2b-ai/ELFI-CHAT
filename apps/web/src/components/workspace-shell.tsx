@@ -2,8 +2,9 @@
 
 import { useEffect, useRef, useState } from "react";
 import { ChatWorkspace } from "../features/chat/components/chat-workspace";
-
-type Theme = "system" | "light" | "dark";
+import { LocalInferenceWorkspace } from "../features/chat/components/local-inference-workspace";
+import { AppearanceControl } from "./appearance-control";
+import type { Theme } from "./appearance-control";
 
 function Brand({ compact = false }: { compact?: boolean }) {
   return (
@@ -18,46 +19,6 @@ function Brand({ compact = false }: { compact?: boolean }) {
         </span>
       )}
     </span>
-  );
-}
-
-function AppearanceControl({
-  theme,
-  onChange,
-}: {
-  theme: Theme;
-  onChange: (theme: Theme) => void;
-}) {
-  return (
-    <label className="appearance-control">
-      <span className="appearance-label">
-        <svg
-          viewBox="0 0 24 24"
-          width="17"
-          height="17"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="1.7"
-          aria-hidden="true"
-        >
-          <circle cx="12" cy="12" r="4" />
-          <path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.4 1.4M17.6 17.6 19 19M5 19l1.4-1.4M17.6 6.4 19 5" />
-        </svg>
-        Appearance
-      </span>
-      <select
-        value={theme}
-        onChange={(event) => {
-          const value = event.target.value;
-          if (value === "system" || value === "light" || value === "dark")
-            onChange(value);
-        }}
-      >
-        <option value="system">System</option>
-        <option value="light">Light</option>
-        <option value="dark">Dark</option>
-      </select>
-    </label>
   );
 }
 
@@ -256,7 +217,11 @@ export function WorkspaceShell() {
           </div>
           <AppearanceControl theme={theme} onChange={chooseTheme} />
         </header>
-        <ChatWorkspace resetVersion={resetVersion} />
+        {process.env.NEXT_PUBLIC_ELFI_LOCAL_INFERENCE === "true" ? (
+          <LocalInferenceWorkspace resetVersion={resetVersion} />
+        ) : (
+          <ChatWorkspace resetVersion={resetVersion} />
+        )}
       </main>
     </div>
   );

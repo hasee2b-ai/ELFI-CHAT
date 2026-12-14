@@ -28,6 +28,7 @@ export type ProviderEvent =
       readonly type: "usage";
       readonly inputTokens?: number;
       readonly outputTokens?: number;
+      readonly totalTokens?: number;
     };
 
 export interface AIProvider {
@@ -55,6 +56,7 @@ export type GenerationEvent =
       readonly sequence: number;
       readonly inputTokens?: number;
       readonly outputTokens?: number;
+      readonly totalTokens?: number;
     }
   | {
       readonly type: "run.completed" | "run.cancelled";
@@ -66,7 +68,12 @@ export type GenerationEvent =
       readonly runId: string;
       readonly sequence: number;
       readonly code:
-        "PROVIDER_UNAVAILABLE" | "PROVIDER_TIMEOUT" | "GENERATION_FAILED";
+        | "PROVIDER_UNAVAILABLE"
+        | "PROVIDER_AUTH_FAILED"
+        | "PROVIDER_ACCESS_DENIED"
+        | "PROVIDER_RATE_LIMITED"
+        | "PROVIDER_TIMEOUT"
+        | "GENERATION_FAILED";
     };
 
 export interface GenerationObserver {

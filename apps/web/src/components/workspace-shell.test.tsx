@@ -9,9 +9,8 @@ describe("workspace shell", () => {
     expect(html).toContain("ELFI CHAT");
     expect(html).toContain('aria-label="Conversation navigation"');
     expect(html).toContain("No conversations yet.");
-    expect(html).toContain(
-      '<option value="system" selected="">System</option>',
-    );
+    expect(html).toContain('aria-label="Switch to dark mode"');
+    expect(html).toContain('aria-label="Appearance options"');
     expect(html).toContain('aria-label="Send message" disabled=""');
     expect(html).toContain("AI responses aren&#x27;t available yet");
     expect(html).toContain("Make room for curiosity.");

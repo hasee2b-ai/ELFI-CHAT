@@ -22,19 +22,23 @@ Approved after Phase 03R visual refinement. The empty workspace is a compact cen
 
 ## 04 — Backend application services and generation infrastructure (completed)
 
-Define secured application use cases, run lifecycle, bounded streaming transport, cancellation, idempotency, quotas, and provider-independent ports. No publicly exposed unauthenticated inference endpoint. Acceptance: deterministic state-transition, concurrency, cancellation, quota and error-path tests. Phase 04 was separately authorized; Phase 05 requires separate authorization.
+Define secured application use cases, run lifecycle, bounded streaming transport, cancellation, idempotency, quotas, and provider-independent ports. No publicly exposed unauthenticated inference endpoint. Acceptance: deterministic state-transition, concurrency, cancellation, quota and error-path tests. Both Phase 04 and Phase 05 received separate authorization.
 
-Implementation boundary: a provider-independent engine, validated text requests and provider events, run lifecycle, local admission, timeout and cancellation propagation, versioned SSE writer, and isolated test HTTP harness. The feature is not mounted in production; no model catalog entry or AI adapter is configured. Process-local controls are temporary and do not provide durable/distributed guarantees. Phase 05 still requires separate authorization.
+Phase 04 checkpoint boundary: a provider-independent engine, validated text requests and provider events, run lifecycle, local admission, timeout and cancellation propagation, versioned SSE writer, and isolated test HTTP harness. At that checkpoint the feature was not mounted in production, and no model catalog entry or AI adapter was configured. Process-local controls are temporary and do not provide durable/distributed guarantees.
 
 The Phase 04 implementation and verification report was approved for a local Git checkpoint. The production API remains limited to health endpoints; approval of this phase does not authorize live provider integration or public inference.
 
-## 05 — SenseNova integration and verified thinking controls
+## 05 — SenseNova integration and verified thinking controls (core integration checkpoint verified; thinking controls open)
 
-Implement a server-only adapter after official model entitlement, wire protocol, and capability verification. Map thinking controls only to documented parameters and values. No simulated reasoning levels. Acceptance: parser fixtures, stream/error/cancel tests, no key in client or logs; authorized live smoke test only. Requires separate authorization.
+Implement a server-only adapter after official model entitlement, wire protocol, and capability verification. Map thinking controls only to documented parameters and values. No simulated reasoning levels. Acceptance: parser fixtures, stream/error/cancel tests, no key in client or logs; authorized live smoke test only. The phase was separately authorized; live provider requests still require distinct approval.
+
+Phase 05 was authorized. Gate A implements the documented provider transport and protected local composition. Two earlier separately authorized Gate B requests returned `PROVIDER_AUTH_FAILED` without text or usage. After the owner confirmed an international-platform key and configured 6.8 Flash-Lite Preview, one further authorized short live request delivered incremental text and `run.completed`; no provider usage event was received. Authentication and model access are verified for this configuration. The exact thinking-control parameter remains unverified, so that product requirement is open. Further live requests require separate approval. The Phase 00–11 order is unchanged; see [provider evidence](SENSENOVA_EVIDENCE.md).
+
+The provider compatibility correction requires an explicit account region, selects the matching official endpoint, and retires the former 6.7 Flash-Lite identifier in favor of documented 6.8 Flash Lite Preview. The owner confirmed the international region, and an authorized live request verified authentication, model access, incremental text, and completion for that configuration. Provider usage was absent from that request. The animated generation indicator measures time to first answer text, not provider reasoning. A later 1.1-second failure was intermittent and has no confirmed terminal code or root cause; subsequent generation succeeded. Safe inline errors now retain allowlisted application codes for future diagnosis. Genuine thinking controls, upstream cancellation, and durable state remain open.
 
 ## 06 — Database and conversation persistence
 
-Small reviewed migrations, durable conversations/messages/runs, branch-aware edits, search, pagination, and recovery. Keep unauthenticated generation unavailable; ownership policy must be designed before any user-visible data access. Acceptance: migration and transaction tests, backup/restore planning. Requires separate authorization.
+Small reviewed migrations, durable conversations/messages/runs, schema support for future message branches, indexed pagination, and recovery. User-visible editing and search remain in Phase 08. Keep unauthenticated generation unavailable; ownership policy must be designed before any user-visible data access. Acceptance: migration and transaction tests, backup/restore planning. Requires separate authorization.
 
 ## 07 — Authentication and authorization
 

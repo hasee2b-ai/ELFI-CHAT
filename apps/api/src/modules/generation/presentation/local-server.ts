@@ -7,6 +7,7 @@ import {
 import { createServer } from "node:http";
 import type { IncomingMessage, Server, ServerResponse } from "node:http";
 import { GenerationError } from "../application/generation-error.js";
+import type { PublicModel } from "../application/contracts.js";
 import type { GenerationLimits } from "../application/validation.js";
 import type { ConversationRepository } from "../../conversations/application/contracts.js";
 import { PersistenceError } from "../../conversations/application/contracts.js";
@@ -26,12 +27,7 @@ export interface LocalServerOptions {
   readonly generation: PersistentGeneration;
   readonly accessReady: () => boolean;
   readonly limits: GenerationLimits;
-  readonly publicModel: {
-    readonly id: string;
-    readonly name: string;
-    readonly preview: boolean;
-    readonly thinking: { readonly kind: "unverified" };
-  };
+  readonly publicModel: PublicModel;
 }
 
 /** Separate loopback composition; this server is never imported by AppModule. */
@@ -45,7 +41,13 @@ export function createLocalInferenceServer(
 
   return createServer((request, response) => {
     void route(request, response).catch((error: unknown) => {
-      if (!response.headersSent)
+      if (!response.headersSent) {
+        if (
+          error instanceof GenerationError &&
+          error.code === "QUOTA_EXCEEDED" &&
+          error.retryAfterSeconds !== undefined
+        )
+          response.setHeader("Retry-After", String(error.retryAfterSeconds));
         json(
           response,
           error instanceof LocalRequestError
@@ -68,7 +70,7 @@ export function createLocalInferenceServer(
                   : "Request failed",
           },
         );
-      else response.destroy();
+      } else response.destroy();
     });
   });
 
@@ -95,6 +97,7 @@ export function createLocalInferenceServer(
     }
     response.setHeader("Access-Control-Allow-Origin", options.webOrigin);
     response.setHeader("Access-Control-Allow-Credentials", "true");
+    response.setHeader("Access-Control-Expose-Headers", "Retry-After");
     response.setHeader("Vary", "Origin");
     if (request.method === "OPTIONS") {
       response.writeHead(204, {

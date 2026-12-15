@@ -1,12 +1,14 @@
 # ELFI CHAT product requirements
 
+The Phase 05 completion checkpoint adds genuine reasoning selection for the protected international SenseNova model using the owner-supplied wire contract. The five options are Instant, Low, Medium, High, and Max, with High as the default. The owner confirmed successful manual live use of all five options on the configured international account.
+
 ## Phase 06 delivery boundary
 
 The protected local composition now persists owned text conversations, ordered messages, generation outcomes, measured timing, and provider-reported usage when available. History loads after local-session establishment and can be restored across reloads without another provider request. The normal production API remains health-only, and production authentication is reserved for Phase 07. New chat remains unsaved until an accepted generation. Browser draft and active stream state remain transient. The newly supplied SenseNova thinking and multimodal parameter documentation informs later authorized work; no reasoning selector, image input, or tool feature was added in Phase 06.
 
 ## Phase 05 evidence gate
 
-Phase 05 uses one explicitly configured SenseNova preview model in a protected local session. An authorized international live request verified account access and incremental answer text for `sensenova-6.8-flash-lite`; that request provided no usage event. The mandatory thinking-level selector remains outstanding. The product owner later supplied international documentation naming candidate controls, but live account behavior and a separate completion checkpoint remain unverified; no selector or guessed parameter is presented. No public production inference is enabled.
+Phase 05 uses one explicitly configured SenseNova preview model in a protected local session. An authorized international live request verified account access and incremental answer text for `sensenova-6.8-flash-lite`; that request provided no usage event. The completion checkpoint implements the owner-supplied reasoning contract, fulfilling the mandatory selector requirement for the configured international account. No public production inference is enabled.
 
 ## Phase 04 delivery boundary
 

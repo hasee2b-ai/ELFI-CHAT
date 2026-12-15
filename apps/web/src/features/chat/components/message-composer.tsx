@@ -3,6 +3,8 @@
 import { useEffect, useRef } from "react";
 import type { ChangeEvent, KeyboardEvent } from "react";
 import type { ChatModel } from "../types";
+import type { ReasoningEffort } from "../reasoning";
+import { ReasoningSelector } from "./reasoning-selector";
 
 interface MessageComposerProps {
   value: string;
@@ -14,6 +16,11 @@ interface MessageComposerProps {
   models?: readonly ChatModel[];
   selectedModelId?: string;
   onModelChange?: (id: string) => void;
+  reasoning?: {
+    values: readonly ReasoningEffort[];
+    value: ReasoningEffort;
+    onChange: (value: ReasoningEffort) => void;
+  };
 }
 
 export function canSubmit(
@@ -34,6 +41,7 @@ export function MessageComposer({
   models,
   selectedModelId,
   onModelChange,
+  reasoning,
 }: MessageComposerProps) {
   const textarea = useRef<HTMLTextAreaElement>(null);
   const ready = canSubmit(value, available, busy);
@@ -105,6 +113,7 @@ export function MessageComposer({
               </select>
             </label>
           )}
+          {reasoning && <ReasoningSelector {...reasoning} />}
           <span className="composer-hint">
             Enter to send · Shift + Enter for a new line
           </span>

@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import { afterEach, describe, expect, it } from "vitest";
 import { PersistenceError } from "../application/contracts.js";
 import { PrincipalLease } from "./principal-lease.js";
@@ -42,6 +43,79 @@ afterEach(async () => {
 describe.skipIf(!databaseUrl)(
   "isolated PostgreSQL conversation repository",
   () => {
+    it("adds nullable reasoning to a prior schema without backfilling historical runs", async () => {
+      const client = new pg.Client({ connectionString: databaseUrl });
+      await client.connect();
+      try {
+        await client.query("BEGIN");
+        await client.query("CREATE SCHEMA reasoning_upgrade_fixture");
+        await client.query(
+          "SET LOCAL search_path TO reasoning_upgrade_fixture",
+        );
+        const migrations = new URL(
+          "../../../../prisma/migrations/",
+          import.meta.url,
+        );
+        await client.query(
+          await readFile(
+            new URL(
+              "20261214072356_phase06_persistence/migration.sql",
+              migrations,
+            ),
+            "utf8",
+          ),
+        );
+        const [owner, conversation, user, assistant, run] = Array.from(
+          { length: 5 },
+          () => randomUUID(),
+        );
+        await client.query(
+          'INSERT INTO "Principal" (id, kind) VALUES ($1, $2)',
+          [owner, "LOCAL_DEVELOPMENT"],
+        );
+        await client.query(
+          'INSERT INTO "Conversation" (id, "ownerId", title) VALUES ($1, $2, $3)',
+          [conversation, owner, "Fixture conversation"],
+        );
+        await client.query(
+          "INSERT INTO \"Message\" (id, \"conversationId\", sequence, role, content) VALUES ($1, $3, 1, 'USER', 'Fixture question'), ($2, $3, 2, 'ASSISTANT', 'Fixture answer')",
+          [user, assistant, conversation],
+        );
+        await client.query(
+          'INSERT INTO "GenerationRun" (id, "ownerId", "conversationId", "userMessageId", "assistantMessageId", "modelId", "idempotencyKey", "requestHash") VALUES ($1,$2,$3,$4,$5,$6,$7,$8)',
+          [
+            run,
+            owner,
+            conversation,
+            user,
+            assistant,
+            "fixture-model",
+            "fixture-key",
+            "a".repeat(64),
+          ],
+        );
+        await client.query(
+          await readFile(
+            new URL(
+              "20261215000000_generation_reasoning_effort/migration.sql",
+              migrations,
+            ),
+            "utf8",
+          ),
+        );
+        const result = await client.query(
+          'SELECT r."reasoningEffort", m.content FROM "GenerationRun" r JOIN "Message" m ON m.id = r."assistantMessageId" WHERE r.id = $1',
+          [run],
+        );
+        expect(result.rows).toEqual([
+          { reasoningEffort: null, content: "Fixture answer" },
+        ]);
+      } finally {
+        await client.query("ROLLBACK");
+        await client.end();
+      }
+    });
+
     it("creates owned ordered messages, persists nullable usage, and denies another owner", async () => {
       const { repository, ownerId } = await fixture();
       const other = randomUUID();

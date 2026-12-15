@@ -1,3 +1,8 @@
+import type {
+  ReasoningCapability,
+  ReasoningEffort,
+} from "../domain/reasoning.js";
+
 export type MessageRole = "user" | "assistant";
 export interface GenerationMessage {
   readonly role: MessageRole;
@@ -6,16 +11,30 @@ export interface GenerationMessage {
 
 export interface GenerationRequest {
   readonly modelId: string;
+  readonly reasoningEffort?: ReasoningEffort;
   readonly messages: readonly GenerationMessage[];
+}
+
+export interface SystemMessage {
+  readonly role: "system";
+  readonly content: string;
+}
+
+export interface ProviderRequest extends Omit<GenerationRequest, "messages"> {
+  readonly messages: readonly [SystemMessage, ...GenerationMessage[]];
 }
 
 export interface ModelCapabilities {
   readonly streaming: boolean;
   readonly inputModalities: readonly ("text" | "image")[];
-  readonly thinking:
-    | { readonly kind: "unverified" }
-    | { readonly kind: "toggle"; readonly values: readonly string[] }
-    | { readonly kind: "effort"; readonly values: readonly string[] };
+  readonly thinking: ReasoningCapability;
+}
+
+export interface PublicModel {
+  readonly id: string;
+  readonly name: string;
+  readonly preview: boolean;
+  readonly thinking: ReasoningCapability;
 }
 
 export interface ModelCatalog {
@@ -23,6 +42,7 @@ export interface ModelCatalog {
 }
 
 export type ProviderEvent =
+  | { readonly type: "progress" }
   | { readonly type: "text_delta"; readonly text: string }
   | {
       readonly type: "usage";
@@ -34,7 +54,7 @@ export type ProviderEvent =
 export interface AIProvider {
   readonly id: string;
   stream(
-    input: GenerationRequest & { readonly signal: AbortSignal },
+    input: ProviderRequest & { readonly signal: AbortSignal },
   ): AsyncIterable<unknown>;
 }
 
@@ -86,6 +106,13 @@ export interface GenerationObserver {
     providerId?: string;
     status: string;
     durationMs: number;
+    reasoningEffort?: ReasoningEffort;
+    timeoutCategory?: "overall_deadline" | "upstream_stall";
+    stallTimeoutMs: number;
+    overallTimeoutMs: number;
+    providerEventCount: number;
+    progressEventCount: number;
+    answerTextObserved: boolean;
   }): void;
 }
 

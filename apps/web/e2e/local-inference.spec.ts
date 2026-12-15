@@ -32,6 +32,87 @@ const saved = new Map<
 >();
 let activeConversation: string | undefined;
 
+for (const { theme, width, height, label } of [
+  { theme: "light", width: 1280, height: 800, label: "desktop-light" },
+  { theme: "dark", width: 1280, height: 800, label: "desktop-dark" },
+  { theme: "dark", width: 390, height: 640, label: "mobile" },
+] as const) {
+  test(`reasoning selector supports keyboard and dismissal on ${label}`, async ({
+    page,
+  }) => {
+    await page.emulateMedia({ colorScheme: theme, reducedMotion: "reduce" });
+    await page.setViewportSize({ width, height });
+    await page.goto("/");
+    const trigger = page.getByRole("button", {
+      name: "Reasoning effort: High",
+    });
+    await trigger.focus();
+    await trigger.press("Enter");
+    const menu = page.getByRole("menu", { name: "Reasoning effort" });
+    await expect(menu.getByRole("menuitemradio")).toHaveCount(5);
+    await expect(
+      menu.getByRole("menuitemradio", { name: "High" }),
+    ).toBeFocused();
+    await expect(
+      menu.getByRole("menuitemradio", { name: "High" }),
+    ).toHaveAttribute("aria-checked", "true");
+    await expect(menu).toBeInViewport({ ratio: 1 });
+    await page.screenshot({ path: `test-results/reasoning-${label}.png` });
+    await page.keyboard.press("Home");
+    await expect(
+      menu.getByRole("menuitemradio", { name: "Instant" }),
+    ).toBeFocused();
+    await page.keyboard.press("ArrowDown");
+    await expect(
+      menu.getByRole("menuitemradio", { name: "Low" }),
+    ).toBeFocused();
+    await page.keyboard.press("Enter");
+    const low = page.getByRole("button", { name: "Reasoning effort: Low" });
+    await expect(menu).toBeHidden();
+    await expect(low).toBeFocused();
+    await low.click();
+    await page.keyboard.press("Escape");
+    await expect(menu).toBeHidden();
+    await low.click();
+    await page.locator(".topbar").click({ position: { x: 8, y: 8 } });
+    await expect(menu).toBeHidden();
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth),
+    ).toBeLessThanOrEqual(width);
+  });
+}
+
+test("a reasoning change during streaming applies only to the next submission", async ({
+  page,
+}) => {
+  await page.goto("/");
+  const composer = page.getByRole("textbox", { name: "Message ELFI CHAT" });
+  await expect(
+    page.getByRole("button", { name: "Reasoning effort: High" }),
+  ).toBeVisible();
+  await composer.fill("First fixture question");
+  const firstRequest = page.waitForRequest(
+    (req) => req.method() === "POST" && req.url().endsWith("/local/runs"),
+  );
+  await page.getByRole("button", { name: "Send message" }).click();
+  expect((await firstRequest).postDataJSON()).toMatchObject({
+    reasoningEffort: "high",
+  });
+  await expect(page.getByText("Fixture partial answer")).toBeVisible();
+  await page.getByRole("button", { name: "Reasoning effort: High" }).click();
+  await page.getByRole("menuitemradio", { name: "Instant" }).click();
+  await page.getByRole("button", { name: "Stop response" }).click();
+  await composer.fill("Second fixture question");
+  const secondRequest = page.waitForRequest(
+    (req) => req.method() === "POST" && req.url().endsWith("/local/runs"),
+  );
+  await page.getByRole("button", { name: "Send message" }).click();
+  expect((await secondRequest).postDataJSON()).toMatchObject({
+    reasoningEffort: "none",
+  });
+  await page.getByRole("button", { name: "Stop response" }).click();
+});
+
 for (const { name, width, height, theme } of [
   { name: "desktop", width: 1280, height: 720, theme: "light" },
   { name: "mobile", width: 390, height: 640, theme: "dark" },
@@ -206,7 +287,11 @@ test.beforeAll(async () => {
               id: modelId,
               name: "SenseNova 6.8 Flash Lite",
               preview: true,
-              thinking: { kind: "unverified" },
+              thinking: {
+                kind: "effort",
+                values: ["none", "low", "medium", "high", "max"],
+                default: "high",
+              },
             },
           ],
         }),
@@ -266,8 +351,16 @@ test.beforeAll(async () => {
             ? submission.text
             : "Fixture question";
         if (rejectRun) {
-          response.writeHead(429, { "Content-Type": "application/json" });
-          response.end(JSON.stringify({ error: "fixture only" }));
+          response.writeHead(429, {
+            "Content-Type": "application/json",
+            "Retry-After": "75",
+            "Access-Control-Expose-Headers": "Retry-After",
+          });
+          response.end(
+            JSON.stringify({
+              error: { code: "QUOTA_EXCEEDED", message: "fixture only" },
+            }),
+          );
           return;
         }
         const conversationId =
@@ -568,7 +661,7 @@ test("local request rejection keeps the draft and shows a safe error", async ({
   await draft.fill("Keep this fixture draft");
   await page.getByRole("button", { name: "Send message" }).click();
   await expect(page.locator(".chat-error")).toContainText(
-    "Local request limit reached",
+    "Local request allowance used. Try again in 1 min 15 sec. Your draft was kept.",
   );
   await expect(draft).toHaveValue("Keep this fixture draft");
   await expect(page.getByText("fixture only")).toHaveCount(0);

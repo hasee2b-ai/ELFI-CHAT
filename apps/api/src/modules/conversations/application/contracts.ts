@@ -1,4 +1,5 @@
 import type { GenerationMessage } from "../../generation/application/contracts.js";
+import type { ReasoningEffort } from "../../generation/domain/reasoning.js";
 
 export interface ConversationSummary {
   id: string;
@@ -15,6 +16,7 @@ export interface StoredMessage {
   errorCode?: string;
   firstTextLatencyMs?: number;
   totalDurationMs?: number;
+  reasoningEffort?: ReasoningEffort;
   usage?: { inputTokens?: number; outputTokens?: number; totalTokens?: number };
 }
 
@@ -65,6 +67,7 @@ export interface ConversationRepository {
     ownerId: string;
     conversationId?: string;
     modelId: string;
+    reasoningEffort?: ReasoningEffort;
     text: string;
     key: string;
     requestHash: string;

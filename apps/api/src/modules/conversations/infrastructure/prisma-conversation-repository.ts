@@ -140,6 +140,7 @@ export class PrismaConversationRepository implements ConversationRepository {
             status: true,
             safeErrorCode: true,
             firstTextLatencyMs: true,
+            reasoningEffort: true,
             totalDurationMs: true,
             inputTokens: true,
             outputTokens: true,
@@ -177,6 +178,9 @@ export class PrismaConversationRepository implements ConversationRepository {
         ...(run?.firstTextLatencyMs !== null &&
         run?.firstTextLatencyMs !== undefined
           ? { firstTextLatencyMs: run.firstTextLatencyMs }
+          : {}),
+        ...(run?.reasoningEffort
+          ? { reasoningEffort: run.reasoningEffort }
           : {}),
         ...(run?.totalDurationMs !== null && run?.totalDurationMs !== undefined
           ? { totalDurationMs: run.totalDurationMs }
@@ -255,6 +259,7 @@ export class PrismaConversationRepository implements ConversationRepository {
     ownerId: string;
     conversationId?: string;
     modelId: string;
+    reasoningEffort?: StoredMessage["reasoningEffort"];
     text: string;
     key: string;
     requestHash: string;
@@ -316,6 +321,7 @@ export class PrismaConversationRepository implements ConversationRepository {
               userMessageId,
               assistantMessageId,
               modelId: input.modelId,
+              reasoningEffort: input.reasoningEffort,
               idempotencyKey: input.key,
               requestHash: input.requestHash,
             },

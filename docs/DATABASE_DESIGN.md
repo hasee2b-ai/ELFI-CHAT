@@ -1,5 +1,9 @@
 # ELFI CHAT database design — Phase 06
 
+The additive reasoning checkpoint migration `20261215000000_generation_reasoning_effort` adds an optional enum-valued `GenerationRun.reasoningEffort` with no default or backfill. Existing rows remain NULL. New capable runs record the effective requested effort in the acceptance transaction. This metadata describes the request and does not represent provider-internal activity.
+
+The effective value participates in the durable fingerprint. On the capable model, omitted and explicit High have the same fingerprint. Historical keys remain reserved. An omitted value can match a pre-migration duplicate without assigning an effort to the historical run. An explicit effort on that historical key conflicts.
+
 PostgreSQL is the durable source for protected local conversation history. The first application migration is `20261214072356_phase06_persistence`. It creates only `Principal`, `Conversation`, `Message`, and `GenerationRun`. Prisma 7.10.1 is the application data adapter. The normal production API still mounts no private-conversation or inference routes.
 
 ## Implemented records and ownership

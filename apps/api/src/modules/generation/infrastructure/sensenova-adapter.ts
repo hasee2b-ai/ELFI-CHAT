@@ -1,7 +1,8 @@
 import { GenerationError } from "../application/generation-error.js";
 import type {
   AIProvider,
-  GenerationRequest,
+  ProviderRequest,
+  ProviderEvent,
 } from "../application/contracts.js";
 
 /** Official regional endpoints. Never accept a client-supplied URL. */
@@ -27,9 +28,16 @@ export class SenseNovaAdapter implements AIProvider {
   ) {}
 
   async *stream(
-    input: GenerationRequest & { readonly signal: AbortSignal },
-  ): AsyncIterable<unknown> {
+    input: ProviderRequest & { readonly signal: AbortSignal },
+  ): AsyncIterable<ProviderEvent> {
     if (input.modelId !== this.modelId)
+      throw new GenerationError("UNSUPPORTED_CAPABILITY");
+    const effort = input.reasoningEffort;
+    if (
+      effort !== undefined &&
+      (this.region !== "international" ||
+        this.modelId !== "sensenova-6.8-flash-lite")
+    )
       throw new GenerationError("UNSUPPORTED_CAPABILITY");
     let response: Response;
     try {
@@ -45,6 +53,11 @@ export class SenseNovaAdapter implements AIProvider {
           messages: input.messages,
           stream: true,
           max_tokens: 2000,
+          ...(effort === undefined
+            ? {}
+            : effort === "none"
+              ? { reasoning_effort: effort }
+              : { thinking: { type: "enabled" }, reasoning_effort: effort }),
         }),
         signal: input.signal,
         redirect: "error",
@@ -77,6 +90,7 @@ export class SenseNovaAdapter implements AIProvider {
     }
     for await (const data of readSseData(response.body, input.signal)) {
       if (data === "[DONE]") return;
+      if (!data.trim()) continue;
       let payload: unknown;
       try {
         payload = JSON.parse(data);
@@ -99,10 +113,11 @@ function tokenCount(value: unknown): number | undefined {
     : undefined;
 }
 
-export function parseSenseNovaPayload(value: unknown): unknown[] {
+export function parseSenseNovaPayload(value: unknown): ProviderEvent[] {
   if (!record(value) || record(value.error) || !Array.isArray(value.choices))
     throw new GenerationError("GENERATION_FAILED");
-  const events: unknown[] = [];
+  const events: ProviderEvent[] = [];
+  let privateProgress = false;
   if (value.choices.length > 1) throw new GenerationError("GENERATION_FAILED");
   if (value.choices.length === 1) {
     const choice: unknown = value.choices[0];
@@ -115,6 +130,9 @@ export function parseSenseNovaPayload(value: unknown): unknown[] {
       typeof choice.delta.reasoning !== "string"
     )
       throw new GenerationError("GENERATION_FAILED");
+    privateProgress =
+      typeof choice.delta.reasoning === "string" &&
+      choice.delta.reasoning.trim().length > 0;
     if (choice.delta.content !== undefined) {
       if (typeof choice.delta.content !== "string")
         throw new GenerationError("GENERATION_FAILED");
@@ -148,7 +166,10 @@ export function parseSenseNovaPayload(value: unknown): unknown[] {
         ...(totalTokens === undefined ? {} : { totalTokens }),
       });
   }
-  return events;
+  // Text or usage already signals activity. Never carry reasoning data forward.
+  return privateProgress && events.length === 0
+    ? [{ type: "progress" }]
+    : events;
 }
 
 /** Frames are parsed by line rather than assuming a network chunk is one event. */

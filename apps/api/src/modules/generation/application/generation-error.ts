@@ -67,7 +67,10 @@ const definitions: Record<
 export class GenerationError extends Error {
   readonly status: number;
 
-  constructor(readonly code: GenerationErrorCode) {
+  constructor(
+    readonly code: GenerationErrorCode,
+    readonly retryAfterSeconds?: number,
+  ) {
     super(definitions[code].message);
     this.name = "GenerationError";
     this.status = definitions[code].status;

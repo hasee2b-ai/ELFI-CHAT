@@ -51,17 +51,28 @@ describe("protected local configuration", () => {
     ).toBe("mainland_china");
   });
 
-  it("exposes one configured documented candidate without claiming entitlement or thinking", () => {
+  it("advertises documented reasoning for the international candidate only", () => {
     const config = parseLocalInferenceConfig(valid);
-    const { catalog, publicModel } = createSenseNovaCatalog(config.modelId);
+    const { catalog, publicModel } = createSenseNovaCatalog(
+      config.modelId,
+      config.region,
+    );
     expect(publicModel).toMatchObject({
       id: "sensenova-6.8-flash-lite",
       preview: true,
-      thinking: { kind: "unverified" },
+      thinking: {
+        kind: "effort",
+        values: ["none", "low", "medium", "high", "max"],
+        default: "high",
+      },
     });
     expect(catalog.get("sensenova-6.8-flash-lite")?.streaming).toBe(true);
     expect(catalog.get("sensenova-6.7-flash-lite")).toBeUndefined();
     expect(catalog.get("invented-model")).toBeUndefined();
     expect(JSON.stringify(publicModel)).not.toContain("fixture-api-key");
+    expect(
+      createSenseNovaCatalog(config.modelId, "mainland_china").publicModel
+        .thinking,
+    ).toEqual({ kind: "unverified" });
   });
 });

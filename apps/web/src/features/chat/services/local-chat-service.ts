@@ -1,4 +1,6 @@
 import { ChatServiceFailure } from "../types";
+import { isReasoningEffort } from "../reasoning";
+import type { ReasoningEffort, ThinkingCapability } from "../reasoning";
 import type {
   ChatEvent,
   ChatModel,
@@ -30,6 +32,7 @@ export interface LocalStoredMessage {
   errorCode?: string;
   firstTextLatencyMs?: number;
   totalDurationMs?: number;
+  reasoningEffort?: ReasoningEffort;
   usage?: { inputTokens?: number; outputTokens?: number; totalTokens?: number };
 }
 
@@ -122,6 +125,9 @@ export async function loadLocalConversation(
         : {}),
       ...(typeof item.totalDurationMs === "number"
         ? { totalDurationMs: item.totalDurationMs }
+        : {}),
+      ...(isReasoningEffort(item.reasoningEffort)
+        ? { reasoningEffort: item.reasoningEffort }
         : {}),
       ...(record(item.usage)
         ? {
@@ -232,19 +238,34 @@ export async function loadLocalModels(
       !record(item) ||
       typeof item.id !== "string" ||
       typeof item.name !== "string" ||
-      typeof item.preview !== "boolean" ||
-      !record(item.thinking) ||
-      item.thinking.kind !== "unverified"
+      typeof item.preview !== "boolean"
     )
       throw new LocalChatFailure("Model data is invalid.");
     models.push({
       id: item.id,
       name: item.name,
       preview: item.preview,
-      thinking: { kind: "unverified" },
+      thinking: parseThinkingCapability(item.thinking),
     });
   }
   return models;
+}
+
+function parseThinkingCapability(value: unknown): ThinkingCapability {
+  if (record(value)) {
+    if (value.kind === "unverified") return { kind: "unverified" };
+    if (
+      value.kind === "effort" &&
+      Array.isArray(value.values) &&
+      value.values.every(isReasoningEffort) &&
+      new Set(value.values).size === value.values.length &&
+      isReasoningEffort(value.default) &&
+      value.values.includes(value.default)
+    ) {
+      return { kind: "effort", values: value.values, default: value.default };
+    }
+  }
+  throw new LocalChatFailure("Model data is invalid.");
 }
 
 export class LocalChatService implements ChatService {
@@ -276,6 +297,7 @@ export class LocalChatService implements ChatService {
         },
         body: JSON.stringify({
           modelId: options.modelId,
+          reasoningEffort: options.reasoningEffort,
           text,
           ...(options.conversationId
             ? { conversationId: options.conversationId }
@@ -296,8 +318,44 @@ export class LocalChatService implements ChatService {
         throw new LocalChatFailure(
           "Local session expired. Refresh to unlock again.",
         );
-      if (response.status === 429)
-        throw new LocalChatFailure("Local request limit reached.");
+      if (response.status === 429) {
+        const payload: unknown = await response.json().catch(() => undefined);
+        const code =
+          record(payload) && record(payload.error)
+            ? payload.error.code
+            : undefined;
+        if (code === "CONCURRENCY_LIMIT")
+          throw new LocalChatFailure(
+            "A local response is already running. Try again when it finishes.",
+          );
+        if (code === "QUOTA_EXCEEDED") {
+          const retryAfter = response.headers.get("Retry-After");
+          if (
+            retryAfter &&
+            /^[1-9]\d{0,3}$/.test(retryAfter) &&
+            Number(retryAfter) <= 3600
+          ) {
+            const seconds = Number(retryAfter);
+            const minutes = Math.floor(seconds / 60);
+            const remainder = seconds % 60;
+            const wait = [
+              minutes ? `${minutes} min` : "",
+              remainder ? `${remainder} sec` : "",
+            ]
+              .filter(Boolean)
+              .join(" ");
+            throw new LocalChatFailure(
+              `Local request allowance used. Try again in ${wait}.`,
+            );
+          }
+          throw new LocalChatFailure(
+            "Local request allowance used. Try again later.",
+          );
+        }
+        throw new LocalChatFailure(
+          "Request temporarily limited. Try again later.",
+        );
+      }
       throw new LocalChatFailure("Response could not be started.");
     }
     onEvent({ type: "accepted" });

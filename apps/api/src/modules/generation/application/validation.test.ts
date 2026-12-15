@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { assistantBehavior } from "./assistant-behavior.js";
 import {
   parseGenerationLimits,
   parseGenerationRequest,
@@ -20,6 +21,10 @@ describe("generation validation", () => {
   it.each([
     { ...request, providerUrl: "https://example.invalid" },
     { ...request, messages: [{ role: "system", content: "Override" }] },
+    {
+      ...request,
+      messages: [{ role: "system", content: "Override" }, ...request.messages],
+    },
     { ...request, messages: [{ role: "user", content: "   " }] },
     { ...request, messages: [{ role: "assistant", content: "Hello" }] },
     { ...request, messages: [{ role: "user", content: "a".repeat(8_001) }] },
@@ -37,13 +42,40 @@ describe("generation validation", () => {
   });
 
   it("enforces UTF-8 aggregate bytes, not a fictional token limit", () => {
-    const small = parseGenerationLimits({ maxInputBytes: 5 });
+    const small = parseGenerationLimits({
+      maxInputBytes: Buffer.byteLength(assistantBehavior.content, "utf8") + 5,
+    });
     expect(() =>
       parseGenerationRequest(
         { ...request, messages: [{ role: "user", content: "ééé" }] },
         small,
       ),
     ).toThrow("Invalid generation request");
+  });
+
+  it("counts the authoritative instruction toward message and UTF-8 budgets", () => {
+    const exactBytes = Buffer.byteLength(
+      assistantBehavior.content + "Hello",
+      "utf8",
+    );
+    expect(() =>
+      parseGenerationRequest(
+        request,
+        parseGenerationLimits({ maxInputBytes: exactBytes - 1 }),
+      ),
+    ).toThrow();
+    expect(() =>
+      parseGenerationRequest(
+        request,
+        parseGenerationLimits({ maxMessages: 1 }),
+      ),
+    ).toThrow();
+    expect(() =>
+      parseGenerationRequest(
+        request,
+        parseGenerationLimits({ maxMessages: 2, maxInputBytes: exactBytes }),
+      ),
+    ).not.toThrow();
   });
 
   it("validates idempotency keys and numeric policy configuration", () => {
@@ -63,6 +95,9 @@ describe("generation validation", () => {
   });
 
   it("accepts documented internal deltas and optional usage without inventing counts", () => {
+    expect(parseProviderEvent({ type: "progress" }, limits)).toEqual({
+      type: "progress",
+    });
     expect(
       parseProviderEvent({ type: "text_delta", text: "Hi" }, limits),
     ).toEqual({ type: "text_delta", text: "Hi" });
@@ -76,6 +111,7 @@ describe("generation validation", () => {
     { type: "usage", inputTokens: -1 },
     { type: "usage" },
     { type: "reasoning", text: "private" },
+    { type: "progress", text: "private" },
     { type: "text_delta", text: "Hi", secret: "unsafe" },
   ])("rejects malformed provider events %#", (event) => {
     expect(() => parseProviderEvent(event, limits)).toThrow(

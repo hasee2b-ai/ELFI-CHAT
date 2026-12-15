@@ -49,6 +49,28 @@ describe("process-local admission", () => {
     expect(guard.activeCount).toBe(0);
   });
 
+  it("charges admitted attempts until their individual expiry and scopes allowances by principal", () => {
+    let now = 0;
+    const guard = new LocalAdmission(
+      parseGenerationLimits({ maxRequestsPerWindow: 2, quotaWindowMs: 10_000 }),
+      () => now,
+    );
+    guard.reserve("trusted-1", "failed_attempt", "hash-a")();
+    now = 2_000;
+    guard.reserve("trusted-1", "second_attempt", "hash-b")();
+    guard.reserve("trusted-2", "second_attempt", "hash-b")();
+    expect(() => guard.reserve("trusted-1", "third_attempt", "hash-c")).toThrow(
+      expect.objectContaining({ code: "QUOTA_EXCEEDED", retryAfterSeconds: 8 }),
+    );
+    now = 10_000;
+    guard.reserve("trusted-1", "third_attempt", "hash-c")();
+    expect(() =>
+      guard.reserve("trusted-1", "fourth_attempt", "hash-d"),
+    ).toThrow(
+      expect.objectContaining({ code: "QUOTA_EXCEEDED", retryAfterSeconds: 2 }),
+    );
+  });
+
   it("retains an idempotency key for a full TTL after a long run ends", () => {
     let now = 100;
     const guard = new LocalAdmission(

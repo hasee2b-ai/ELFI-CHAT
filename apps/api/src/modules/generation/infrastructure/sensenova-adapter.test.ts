@@ -4,11 +4,19 @@ import {
   SENSENOVA_CHAT_ENDPOINTS,
 } from "./sensenova-adapter.js";
 import { GenerationError } from "../application/generation-error.js";
+import { assistantBehavior } from "../application/assistant-behavior.js";
+import { GenerationEngine } from "../application/generation-engine.js";
+import { parseGenerationLimits } from "../application/validation.js";
+import { LocalAdmission } from "./local-admission.js";
+import { createSenseNovaCatalog } from "./sensenova-catalog.js";
 
 const modelId = "sensenova-6.8-flash-lite";
 const input = {
   modelId,
-  messages: [{ role: "user" as const, content: "fixture question" }],
+  messages: [
+    assistantBehavior,
+    { role: "user", content: "fixture question" },
+  ] as const,
   signal: new AbortController().signal,
 };
 
@@ -34,6 +42,46 @@ async function collect(provider: SenseNovaAdapter): Promise<unknown[]> {
 }
 
 describe("SenseNova documented streaming adapter", () => {
+  it.each(["none", "low", "medium", "high", "max"] as const)(
+    "serializes the exact international payload for %s",
+    async (reasoningEffort) => {
+      const fetcher = vi.fn<typeof fetch>(async () =>
+        streamed([new TextEncoder().encode("data: [DONE]\n\n")]),
+      );
+      const adapter = new SenseNovaAdapter(
+        "fixture-key",
+        modelId,
+        "international",
+        fetcher,
+      );
+      const limits = parseGenerationLimits();
+      const engine = new GenerationEngine(
+        adapter,
+        createSenseNovaCatalog(modelId, "international").catalog,
+        new LocalAdmission(limits),
+        limits,
+      );
+      const session = engine.begin(
+        { modelId, reasoningEffort, messages: [input.messages[1]] },
+        { principalId: "fixture", idempotencyKey: "fixture-policy" },
+      );
+      const events: string[] = [];
+      for await (const event of session.events()) events.push(event.type);
+      expect(events).toEqual(["run.started", "run.completed"]);
+      expect(fetcher).toHaveBeenCalledOnce();
+      expect(JSON.parse(String(fetcher.mock.calls[0]?.[1]?.body))).toEqual({
+        model: modelId,
+        messages: input.messages,
+        stream: true,
+        max_tokens: 2000,
+        reasoning_effort: reasoningEffort,
+        ...(reasoningEffort === "none"
+          ? {}
+          : { thinking: { type: "enabled" } }),
+      });
+    },
+  );
+
   it.each([
     ["international", SENSENOVA_CHAT_ENDPOINTS.international],
     ["mainland_china", SENSENOVA_CHAT_ENDPOINTS.mainland_china],
@@ -90,6 +138,7 @@ describe("SenseNova documented streaming adapter", () => {
       new SenseNovaAdapter("fixture-key", modelId, "international", fetcher),
     );
     expect(events).toEqual([
+      { type: "progress" },
       { type: "text_delta", text: "€" },
       { type: "usage", inputTokens: 4, outputTokens: 9, totalTokens: 13 },
     ]);

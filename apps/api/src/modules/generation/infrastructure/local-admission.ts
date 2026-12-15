@@ -16,7 +16,7 @@ export class LocalAdmission implements RunAdmission {
 
   constructor(
     private readonly limits: GenerationLimits,
-    private readonly now: () => number = Date.now,
+    private readonly now: () => number = () => performance.now(),
   ) {}
 
   get activeCount(): number {
@@ -38,8 +38,15 @@ export class LocalAdmission implements RunAdmission {
     if (this.active >= this.limits.maxConcurrent)
       throw new GenerationError("CONCURRENCY_LIMIT");
     const requests = this.quotas.get(principal) ?? [];
-    if (requests.length >= this.limits.maxRequestsPerWindow)
-      throw new GenerationError("QUOTA_EXCEEDED");
+    const oldest = requests[0];
+    if (
+      requests.length >= this.limits.maxRequestsPerWindow &&
+      oldest !== undefined
+    )
+      throw new GenerationError(
+        "QUOTA_EXCEEDED",
+        Math.ceil((oldest + this.limits.quotaWindowMs - now) / 1_000),
+      );
     if (
       this.entries.size >= this.limits.maxEntries ||
       (!this.quotas.has(principal) &&

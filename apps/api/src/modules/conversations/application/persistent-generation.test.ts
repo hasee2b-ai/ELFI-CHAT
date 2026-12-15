@@ -1,9 +1,13 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import { GenerationEngine } from "../../generation/application/generation-engine.js";
+import { assistantBehavior } from "../../generation/application/assistant-behavior.js";
 import { parseGenerationLimits } from "../../generation/application/validation.js";
 import { LocalAdmission } from "../../generation/infrastructure/local-admission.js";
-import { PersistentGeneration } from "./persistent-generation.js";
+import {
+  PersistentGeneration,
+  RunPersistence,
+} from "./persistent-generation.js";
 import { PersistenceError } from "./contracts.js";
 import type { ConversationRepository } from "./contracts.js";
 import type {
@@ -19,13 +23,16 @@ function harness(
     history?: GenerationMessage[];
     acceptError?: Error;
     existingHash?: string;
+    reasoning?: boolean;
   } = {},
 ) {
   const calls = vi.fn();
+  const efforts = vi.fn();
   const provider: AIProvider = {
     id: "fixture",
     async *stream(input) {
       calls(input.messages);
+      efforts(input.reasoningEffort);
       yield { type: "text_delta", text: "fixture text" };
       yield { type: "usage", inputTokens: 3 };
     },
@@ -37,7 +44,9 @@ function harness(
       get: () => ({
         streaming: true,
         inputModalities: ["text"],
-        thinking: { kind: "unverified" },
+        thinking: options.reasoning
+          ? { kind: "effort", values: ["none", "high"], default: "high" }
+          : { kind: "unverified" },
       }),
     },
     new LocalAdmission(limits),
@@ -77,24 +86,148 @@ function harness(
     async close() {},
   };
   return {
+    repository,
     service: new PersistentGeneration(repository, engine, limits),
     engine,
     calls,
+    efforts,
     accept,
     finish,
   };
 }
 
 describe("persistent generation coordinator", () => {
+  it("leaves first-text latency unset when a run ends after progress alone", async () => {
+    const app = harness();
+    const limits = parseGenerationLimits();
+    const abort = new AbortController();
+    const provider: AIProvider = {
+      id: "progress-fixture",
+      async *stream() {
+        yield { type: "progress" };
+        yield { type: "progress" };
+        abort.abort();
+      },
+    };
+    const engine = new GenerationEngine(
+      provider,
+      {
+        get: () => ({
+          streaming: true,
+          inputModalities: ["text"],
+          thinking: { kind: "unverified" },
+        }),
+      },
+      new LocalAdmission(limits),
+      limits,
+    );
+    const current = engine.begin(
+      { modelId: "fixture", messages: [{ role: "user", content: "fixture" }] },
+      {
+        principalId: ownerId,
+        idempotencyKey: "progress-only",
+        signal: abort.signal,
+      },
+    );
+    const repository = app.repository;
+    const store = new RunPersistence(repository, current.runId, {
+      conversationId,
+      userMessageId: randomUUID(),
+      assistantMessageId: randomUUID(),
+    });
+    for await (const event of current.events())
+      await store.observe(event, current.status);
+    expect(app.finish).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        status: "CANCELLED",
+        content: "",
+        firstTextLatencyMs: undefined,
+      }),
+    );
+  });
+  it("defaults to High and normalizes omitted and explicit High to the same durable intent", async () => {
+    const app = harness({ reasoning: true });
+    const body = { modelId: "fixture", text: "question" };
+    const prepared = await app.service.begin(body, ownerId, "fixture_key_1234");
+    const expected = createHash("sha256")
+      .update(JSON.stringify([null, "fixture", "question", "high"]))
+      .digest("hex");
+    expect(app.accept).toHaveBeenCalledWith(
+      expect.objectContaining({
+        reasoningEffort: "high",
+        requestHash: expected,
+      }),
+    );
+    for await (const event of prepared.session.events())
+      await prepared.persistence.observe(event, prepared.session.status);
+    expect(app.efforts).toHaveBeenCalledExactlyOnceWith("high");
+    const replay = harness({ reasoning: true, existingHash: expected });
+    await expect(
+      replay.service.begin(
+        { ...body, reasoningEffort: "high" },
+        ownerId,
+        "fixture_key_1234",
+      ),
+    ).rejects.toMatchObject({ code: "DUPLICATE_REQUEST" });
+    await expect(
+      replay.service.begin(
+        { ...body, reasoningEffort: "none" },
+        ownerId,
+        "fixture_key_1234",
+      ),
+    ).rejects.toMatchObject({ code: "IDEMPOTENCY_CONFLICT" });
+    const legacyHash = createHash("sha256")
+      .update(JSON.stringify([null, "fixture", "question"]))
+      .digest("hex");
+    const legacy = harness({ reasoning: true, existingHash: legacyHash });
+    await expect(
+      legacy.service.begin(body, ownerId, "fixture_key_1234"),
+    ).rejects.toMatchObject({ code: "DUPLICATE_REQUEST" });
+    await expect(
+      legacy.service.begin(
+        { ...body, reasoningEffort: "high" },
+        ownerId,
+        "fixture_key_1234",
+      ),
+    ).rejects.toMatchObject({ code: "IDEMPOTENCY_CONFLICT" });
+    expect(replay.efforts).not.toHaveBeenCalled();
+    expect(legacy.efforts).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [true, "max", "UNSUPPORTED_CAPABILITY"],
+    [false, "high", "UNSUPPORTED_CAPABILITY"],
+    [true, "invented", "INVALID_REQUEST"],
+    [true, 4, "INVALID_REQUEST"],
+    [true, null, "INVALID_REQUEST"],
+  ] as const)(
+    "rejects invalid or unsupported effort before acceptance (%s, %s)",
+    async (reasoning, reasoningEffort, code) => {
+      const app = harness({ reasoning });
+      await expect(
+        app.service.begin(
+          { modelId: "fixture", text: "question", reasoningEffort },
+          ownerId,
+          "fixture_key_1234",
+        ),
+      ).rejects.toMatchObject({ code });
+      expect(app.accept).not.toHaveBeenCalled();
+      expect(app.calls).not.toHaveBeenCalled();
+    },
+  );
   it("uses trusted stored context and persists one terminal outcome with actual usage", async () => {
     const app = harness({
       history: [
         { role: "user", content: "earlier" },
-        { role: "assistant", content: "earlier answer" },
+        { role: "assistant", content: "你好，欢迎回来。" },
       ],
     });
     const prepared = await app.service.begin(
-      { modelId: "fixture", text: "new question", conversationId },
+      {
+        modelId: "fixture",
+        text: "Translate hello into Chinese.",
+        conversationId,
+      },
       ownerId,
       "fixture_key_1234",
     );
@@ -115,9 +248,10 @@ describe("persistent generation coordinator", () => {
       "run.completed",
     ]);
     expect(app.calls).toHaveBeenCalledWith([
+      assistantBehavior,
       { role: "user", content: "earlier" },
-      { role: "assistant", content: "earlier answer" },
-      { role: "user", content: "new question" },
+      { role: "assistant", content: "你好，欢迎回来。" },
+      { role: "user", content: "Translate hello into Chinese." },
     ]);
     expect(app.finish).toHaveBeenCalledWith(
       expect.objectContaining({

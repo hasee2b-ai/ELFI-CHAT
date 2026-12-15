@@ -1,7 +1,10 @@
 import type {
   ModelCapabilities,
   ModelCatalog,
+  PublicModel,
 } from "../application/contracts.js";
+import { reasoningEfforts } from "../domain/reasoning.js";
+import type { SenseNovaRegion } from "./sensenova-adapter.js";
 
 export type DocumentedSenseNovaModel = "sensenova-6.8-flash-lite";
 
@@ -22,26 +25,27 @@ export function isDocumentedSenseNovaModel(
 }
 
 /** A configured candidate is not proof of account entitlement. */
-export function createSenseNovaCatalog(modelId: DocumentedSenseNovaModel): {
+export function createSenseNovaCatalog(
+  modelId: DocumentedSenseNovaModel,
+  region: SenseNovaRegion,
+): {
   catalog: ModelCatalog;
-  publicModel: {
-    id: string;
-    name: string;
-    preview: boolean;
-    thinking: { kind: "unverified" };
-  };
+  publicModel: PublicModel;
 } {
   const capabilities: ModelCapabilities = {
     streaming: true,
     inputModalities: ["text"],
-    thinking: { kind: "unverified" },
+    thinking:
+      region === "international"
+        ? { kind: "effort", values: reasoningEfforts, default: "high" }
+        : { kind: "unverified" },
   };
   return {
     catalog: { get: (id) => (id === modelId ? capabilities : undefined) },
     publicModel: {
       id: modelId,
       ...models[modelId],
-      thinking: { kind: "unverified" },
+      thinking: capabilities.thinking,
     },
   };
 }

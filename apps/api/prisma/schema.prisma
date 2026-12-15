@@ -27,6 +27,14 @@ enum GenerationRunStatus {
   INTERRUPTED
 }
 
+enum ReasoningEffort {
+  none
+  low
+  medium
+  high
+  max
+}
+
 model Principal {
   id            String          @id @db.Uuid
   kind          PrincipalKind
@@ -72,6 +80,7 @@ model GenerationRun {
   userMessageId      String              @db.Uuid
   assistantMessageId String              @unique @db.Uuid
   modelId            String              @db.VarChar(100)
+  reasoningEffort    ReasoningEffort?
   status             GenerationRunStatus @default(PENDING)
   idempotencyKey     String              @db.VarChar(128)
   requestHash        String              @db.Char(64)

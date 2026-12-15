@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { ChatServiceFailure } from "../types";
+import type { ReasoningEffort } from "../reasoning";
 import type {
   ChatMessage,
   ChatModel,
@@ -54,6 +55,17 @@ export function ChatWorkspace({
       ? selectedModelId
       : models[0].id
     : undefined;
+  const thinking = models?.find(
+    (model) => model.id === effectiveModelId,
+  )?.thinking;
+  const [preferredEffort, setPreferredEffort] = useState<ReasoningEffort>();
+  const reasoningEffort =
+    thinking?.kind === "effort"
+      ? preferredEffort !== undefined &&
+        thinking.values.includes(preferredEffort)
+        ? preferredEffort
+        : thinking.default
+      : undefined;
   const transcriptScroll = useRef<HTMLDivElement>(null);
   const followTranscript = useRef(true);
   const previousReset = useRef(resetVersion);
@@ -107,6 +119,7 @@ export function ChatWorkspace({
       {
         id: assistantId,
         role: "assistant",
+        reasoningEffort,
         content: "",
         status: "streaming",
         timing: { startedAt },
@@ -195,6 +208,7 @@ export function ChatWorkspace({
         effectiveModelId
           ? {
               modelId: effectiveModelId,
+              reasoningEffort,
               ...(conversationId ? { conversationId } : {}),
               messages: [...history, { role: "user", content: text }],
               signal: abort.signal,
@@ -334,6 +348,15 @@ export function ChatWorkspace({
         models={models}
         selectedModelId={effectiveModelId}
         onModelChange={setSelectedModelId}
+        reasoning={
+          thinking?.kind === "effort" && reasoningEffort !== undefined
+            ? {
+                values: thinking.values,
+                value: reasoningEffort,
+                onChange: setPreferredEffort,
+              }
+            : undefined
+        }
         onStop={stop}
         busy={
           generation.status === "submitting" ||

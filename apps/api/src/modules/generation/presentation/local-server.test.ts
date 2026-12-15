@@ -27,6 +27,7 @@ afterEach(async () => {
 
 async function harness() {
   let calls = 0;
+  let now = 0;
   const provider: AIProvider = {
     id: "fixture-only",
     async *stream() {
@@ -38,11 +39,14 @@ async function harness() {
     maxConcurrent: 1,
     maxRequestsPerWindow: 2,
   });
-  const { catalog, publicModel } = createSenseNovaCatalog(modelId);
+  const { catalog, publicModel } = createSenseNovaCatalog(
+    modelId,
+    "international",
+  );
   const engine = new GenerationEngine(
     provider,
     catalog,
-    new LocalAdmission(limits),
+    new LocalAdmission(limits, () => now),
     limits,
   );
   const remembered = new Map<string, string>();
@@ -111,6 +115,9 @@ async function harness() {
     headers,
     unlock,
     engine,
+    setAdmissionTime(value: number) {
+      now = value;
+    },
     get calls() {
       return calls;
     },
@@ -118,6 +125,42 @@ async function harness() {
 }
 
 describe("protected local inference boundary", () => {
+  it("returns a safe rolling-window retry time before dispatch and recovers at expiry", async () => {
+    const app = await harness();
+    const cookie = await app.unlock();
+    const send = (key: string) =>
+      fetch(`${app.base}/local/runs`, {
+        method: "POST",
+        headers: {
+          ...app.headers,
+          Cookie: cookie,
+          "Content-Type": "application/json",
+          "Idempotency-Key": key,
+        },
+        body: JSON.stringify({ modelId, text: "fixture question" }),
+      });
+    for (const key of ["quota_fixture_1", "quota_fixture_2"]) {
+      const accepted = await send(key);
+      expect(accepted.status).toBe(200);
+      expect(await accepted.text()).toContain("run.completed");
+    }
+    app.setAdmissionTime(3_598_500);
+    const rejected = await send("quota_fixture_3");
+    expect(rejected.status).toBe(429);
+    expect(rejected.headers.get("retry-after")).toBe("2");
+    expect(rejected.headers.get("access-control-expose-headers")).toBe(
+      "Retry-After",
+    );
+    expect(await rejected.json()).toMatchObject({
+      error: { code: "QUOTA_EXCEEDED" },
+    });
+    expect(app.calls).toBe(2);
+    app.setAdmissionTime(3_600_000);
+    const retried = await send("quota_fixture_3");
+    expect(retried.status).toBe(200);
+    expect(await retried.text()).toContain("run.completed");
+    expect(app.calls).toBe(3);
+  });
   it("rejects missing sessions, wrong origins, client identity headers, and wrong access secrets", async () => {
     const app = await harness();
     const noSession = await fetch(`${app.base}/local/models`, {
@@ -160,7 +203,11 @@ describe("protected local inference boundary", () => {
           id: modelId,
           name: "SenseNova 6.8 Flash Lite",
           preview: true,
-          thinking: { kind: "unverified" },
+          thinking: {
+            kind: "effort",
+            values: ["none", "low", "medium", "high", "max"],
+            default: "high",
+          },
         },
       ],
     });

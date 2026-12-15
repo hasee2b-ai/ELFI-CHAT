@@ -1,3 +1,5 @@
+import type { ReasoningEffort, ThinkingCapability } from "./reasoning";
+
 export type MessageStatus =
   "completed" | "streaming" | "interrupted" | "failed";
 
@@ -16,6 +18,7 @@ export type ChatMessage =
       content: string;
       status: MessageStatus;
       timing?: GenerationTiming;
+      reasoningEffort?: ReasoningEffort;
       errorReason?: string;
       usage?: {
         inputTokens?: number;
@@ -58,6 +61,7 @@ export interface ChatService {
 
 export interface ChatSubmitOptions {
   readonly modelId: string;
+  readonly reasoningEffort?: ReasoningEffort;
   readonly conversationId?: string;
   readonly messages: readonly {
     readonly role: "user" | "assistant";
@@ -70,7 +74,7 @@ export interface ChatModel {
   readonly id: string;
   readonly name: string;
   readonly preview: boolean;
-  readonly thinking: { readonly kind: "unverified" };
+  readonly thinking: ThinkingCapability;
 }
 
 /** Product-safe transport errors only; never include upstream response text. */

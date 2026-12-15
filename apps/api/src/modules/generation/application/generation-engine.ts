@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { assistantBehavior } from "./assistant-behavior.js";
 import { GenerationError } from "./generation-error.js";
 import {
   parseGenerationRequest,
@@ -6,8 +7,10 @@ import {
   parseProviderEvent,
 } from "./validation.js";
 import { RunLifecycle, isTerminal } from "../domain/run-state.js";
+import { isReasoningEffort } from "../domain/reasoning.js";
+import type { ReasoningEffort } from "../domain/reasoning.js";
 import type { RunStatus } from "../domain/run-state.js";
-import type { GenerationLimits } from "./validation.js";
+import type { GenerationDeadlines, GenerationLimits } from "./validation.js";
 import type {
   AIProvider,
   GenerationEvent,
@@ -35,7 +38,33 @@ export class GenerationEngine {
     private readonly admission: RunAdmission,
     private readonly limits: GenerationLimits,
     private readonly observer?: GenerationObserver,
+    private readonly deadlinesFor?: (
+      effort: ReasoningEffort | undefined,
+    ) => GenerationDeadlines,
   ) {}
+
+  resolveReasoning(
+    modelId: string,
+    value: unknown,
+  ): ReasoningEffort | undefined {
+    if (value !== undefined && !isReasoningEffort(value))
+      throw new GenerationError("INVALID_REQUEST");
+    if (!this.provider) throw new GenerationError("GENERATION_UNAVAILABLE");
+    const capabilities = this.models.get(modelId);
+    if (
+      !capabilities ||
+      !capabilities.streaming ||
+      !capabilities.inputModalities.includes("text")
+    ) {
+      throw new GenerationError("UNSUPPORTED_CAPABILITY");
+    }
+    const { thinking } = capabilities;
+    if (value === undefined)
+      return thinking.kind === "effort" ? thinking.default : undefined;
+    if (thinking.kind !== "effort" || !thinking.values.includes(value))
+      throw new GenerationError("UNSUPPORTED_CAPABILITY");
+    return value;
+  }
 
   begin(body: unknown, context: TrustedGenerationContext): GenerationSession {
     if (
@@ -44,17 +73,16 @@ export class GenerationEngine {
       context.principalId.length > 128
     )
       throw new GenerationError("INVALID_REQUEST");
-    const request = parseGenerationRequest(body, this.limits);
+    const parsed = parseGenerationRequest(body, this.limits);
     const key = parseIdempotencyKey(context.idempotencyKey);
+    const request = {
+      ...parsed,
+      reasoningEffort: this.resolveReasoning(
+        parsed.modelId,
+        parsed.reasoningEffort,
+      ),
+    };
     if (!this.provider) throw new GenerationError("GENERATION_UNAVAILABLE");
-    const capabilities = this.models.get(request.modelId);
-    if (
-      !capabilities ||
-      !capabilities.streaming ||
-      !capabilities.inputModalities.includes("text")
-    ) {
-      throw new GenerationError("UNSUPPORTED_CAPABILITY");
-    }
     const fingerprint =
       context.requestFingerprint ??
       createHash("sha256").update(JSON.stringify(request)).digest("hex");
@@ -67,7 +95,9 @@ export class GenerationEngine {
       randomUUID(),
       request,
       this.provider,
-      this.limits,
+      this.deadlinesFor
+        ? { ...this.limits, ...this.deadlinesFor(request.reasoningEffort) }
+        : this.limits,
       release,
       () => this.sessions.delete(session),
       this.observer,
@@ -97,6 +127,10 @@ export class GenerationSession {
   private consumed = false;
   private finished = false;
   private sequence = 0;
+  private timeoutCategory?: "overall_deadline" | "upstream_stall";
+  private providerEventCount = 0;
+  private progressEventCount = 0;
+  private answerTextObserved = false;
 
   constructor(
     readonly runId: string,
@@ -108,7 +142,10 @@ export class GenerationSession {
     private readonly observer?: GenerationObserver,
     externalSignal?: AbortSignal,
   ) {
-    this.deadline = setTimeout(() => this.timeout(), limits.overallTimeoutMs);
+    this.deadline = setTimeout(
+      () => this.timeout("overall_deadline"),
+      limits.overallTimeoutMs,
+    );
     this.deadline.unref?.();
     if (externalSignal) {
       if (!externalSignal.aborted)
@@ -138,8 +175,9 @@ export class GenerationSession {
     return true;
   }
 
-  private timeout(): void {
+  private timeout(category: "overall_deadline" | "upstream_stall"): void {
     if (isTerminal(this.status)) return;
+    this.timeoutCategory = category;
     this.transition("timed_out");
     this.abortController.abort("timeout");
     this.finish();
@@ -158,6 +196,13 @@ export class GenerationSession {
         providerId: this.provider.id,
         status,
         durationMs: Math.round(performance.now() - this.startedAt),
+        reasoningEffort: this.request.reasoningEffort,
+        timeoutCategory: this.timeoutCategory,
+        stallTimeoutMs: this.limits.stallTimeoutMs,
+        overallTimeoutMs: this.limits.overallTimeoutMs,
+        providerEventCount: this.providerEventCount,
+        progressEventCount: this.progressEventCount,
+        answerTextObserved: this.answerTextObserved,
       });
     } catch {
       // Telemetry failure must not strand a run reservation.
@@ -203,13 +248,16 @@ export class GenerationSession {
         return;
       }
       this.iterator = this.provider
-        .stream({ ...this.request, signal: this.abortController.signal })
+        .stream({
+          ...this.request,
+          messages: [assistantBehavior, ...this.request.messages],
+          signal: this.abortController.signal,
+        })
         [Symbol.asyncIterator]();
       let outputChars = 0;
-      let providerEvents = 0;
       while (this.status === "running") {
         this.stallTimer = setTimeout(
-          () => this.timeout(),
+          () => this.timeout("upstream_stall"),
           this.limits.stallTimeoutMs,
         );
         this.stallTimer.unref?.();
@@ -220,14 +268,19 @@ export class GenerationSession {
         clearTimeout(this.stallTimer);
         this.stallTimer = undefined;
         if (next.done || this.status !== "running") break;
-        providerEvents++;
-        if (providerEvents > this.limits.maxProviderEvents)
+        if (this.providerEventCount >= this.limits.maxProviderEvents)
           throw new GenerationError("GENERATION_FAILED");
         const item = parseProviderEvent(next.value, this.limits);
+        this.providerEventCount++;
+        if (item.type === "progress") {
+          this.progressEventCount++;
+          continue;
+        }
         if (item.type === "text_delta") {
           outputChars += item.text.length;
           if (outputChars > this.limits.maxOutputChars)
             throw new GenerationError("GENERATION_FAILED");
+          this.answerTextObserved = true;
           yield this.event({ type: "message.delta", content: item.text });
         } else {
           yield this.event({

@@ -39,7 +39,10 @@ export class PersistentGeneration {
     if (
       !isRecord(body) ||
       Object.keys(body).some(
-        (key) => !["modelId", "text", "conversationId"].includes(key),
+        (key) =>
+          !["modelId", "text", "conversationId", "reasoningEffort"].includes(
+            key,
+          ),
       ) ||
       typeof body.modelId !== "string" ||
       typeof body.text !== "string" ||
@@ -53,9 +56,22 @@ export class PersistentGeneration {
     const key = parseIdempotencyKey(keyValue);
     const conversationId =
       typeof body.conversationId === "string" ? body.conversationId : undefined;
+    const reasoningEffort = this.engine.resolveReasoning(
+      body.modelId,
+      body.reasoningEffort,
+    );
+    const intent = [conversationId ?? null, body.modelId, body.text];
+    if (reasoningEffort !== undefined) intent.push(reasoningEffort);
     const intentHash = createHash("sha256")
-      .update(JSON.stringify([conversationId ?? null, body.modelId, body.text]))
+      .update(JSON.stringify(intent))
       .digest("hex");
+    // Historical keys remain reserved. Omitted effort can match a legacy submission.
+    const legacyHash =
+      reasoningEffort !== undefined && body.reasoningEffort === undefined
+        ? createHash("sha256")
+            .update(JSON.stringify(intent.slice(0, 3)))
+            .digest("hex")
+        : undefined;
     const existing = await this.repository
       .findIdempotency(ownerId, key)
       .catch(() => {
@@ -63,7 +79,8 @@ export class PersistentGeneration {
       });
     if (existing)
       throw new GenerationError(
-        existing.requestHash === intentHash
+        existing.requestHash === intentHash ||
+          existing.requestHash === legacyHash
           ? "DUPLICATE_REQUEST"
           : "IDEMPOTENCY_CONFLICT",
       );
@@ -75,7 +92,7 @@ export class PersistentGeneration {
         history = await this.repository.completedContext(
           ownerId,
           conversationId,
-          this.limits.maxMessages,
+          this.limits.maxMessages - 1,
         );
       } catch (error: unknown) {
         throw error instanceof PersistenceError &&
@@ -87,6 +104,7 @@ export class PersistentGeneration {
     }
     const request = {
       modelId: body.modelId,
+      reasoningEffort,
       messages: [
         ...(history ?? []),
         { role: "user" as const, content: body.text },
@@ -108,6 +126,7 @@ export class PersistentGeneration {
         ownerId,
         conversationId,
         modelId: body.modelId,
+        reasoningEffort,
         text: body.text,
         key,
         requestHash: intentHash,

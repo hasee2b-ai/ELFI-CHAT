@@ -50,6 +50,9 @@ function toChatMessage(message: LocalStoredMessage): ChatMessage {
         }
       : {}),
     ...(message.usage ? { usage: message.usage } : {}),
+    ...(message.reasoningEffort
+      ? { reasoningEffort: message.reasoningEffort }
+      : {}),
   };
 }
 

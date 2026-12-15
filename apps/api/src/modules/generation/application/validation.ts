@@ -1,4 +1,6 @@
 import { GenerationError } from "./generation-error.js";
+import { assistantBehavior } from "./assistant-behavior.js";
+import { isReasoningEffort } from "../domain/reasoning.js";
 import type { GenerationRequest, ProviderEvent } from "./contracts.js";
 
 export interface GenerationLimits {
@@ -18,6 +20,11 @@ export interface GenerationLimits {
   readonly maxSseBufferBytes: number;
   readonly backpressureTimeoutMs: number;
 }
+
+export type GenerationDeadlines = Pick<
+  GenerationLimits,
+  "stallTimeoutMs" | "overallTimeoutMs"
+>;
 
 const defaults: GenerationLimits = {
   maxMessages: 32,
@@ -77,7 +84,10 @@ export function parseGenerationRequest(
   value: unknown,
   limits: GenerationLimits,
 ): GenerationRequest {
-  if (!isRecord(value) || !exactKeys(value, ["modelId", "messages"]))
+  if (
+    !isRecord(value) ||
+    !exactKeys(value, ["modelId", "messages", "reasoningEffort"])
+  )
     throw new GenerationError("INVALID_REQUEST");
   if (
     typeof value.modelId !== "string" ||
@@ -88,11 +98,14 @@ export function parseGenerationRequest(
   if (
     !Array.isArray(value.messages) ||
     value.messages.length < 1 ||
-    value.messages.length > limits.maxMessages
+    value.messages.length + 1 > limits.maxMessages
   ) {
     throw new GenerationError("INVALID_REQUEST");
   }
-  let bytes = 0;
+  // The engine always prepends one trusted instruction to this context.
+  let bytes = Buffer.byteLength(assistantBehavior.content, "utf8");
+  if (assistantBehavior.content.length > limits.maxMessageChars)
+    throw new GenerationError("INVALID_REQUEST");
   const messages: { role: "user" | "assistant"; content: string }[] = [];
   for (const message of value.messages as unknown[]) {
     if (!isRecord(message) || !exactKeys(message, ["role", "content"]))
@@ -113,7 +126,16 @@ export function parseGenerationRequest(
   }
   if (messages.at(-1)?.role !== "user")
     throw new GenerationError("INVALID_REQUEST");
-  return { modelId: value.modelId, messages };
+  if (
+    value.reasoningEffort !== undefined &&
+    !isReasoningEffort(value.reasoningEffort)
+  )
+    throw new GenerationError("INVALID_REQUEST");
+  return {
+    modelId: value.modelId,
+    messages,
+    reasoningEffort: value.reasoningEffort,
+  };
 }
 
 export function parseIdempotencyKey(value: unknown): string {
@@ -129,6 +151,11 @@ export function parseProviderEvent(
 ): ProviderEvent {
   if (!isRecord(value) || typeof value.type !== "string")
     throw new GenerationError("GENERATION_FAILED");
+  if (value.type === "progress") {
+    if (!exactKeys(value, ["type"]))
+      throw new GenerationError("GENERATION_FAILED");
+    return { type: "progress" };
+  }
   if (value.type === "text_delta") {
     if (
       !exactKeys(value, ["type", "text"]) ||

@@ -23,8 +23,10 @@ describe.skipIf(!databaseUrl)(
       const engine = new GenerationEngine(
         {
           id: "fixture",
-          async *stream() {
+          async *stream(input) {
             providerCalls++;
+            expect(input.reasoningEffort).toBe("low");
+            yield { type: "progress" };
             yield { type: "text_delta", text: "Stored fixture answer" };
             yield { type: "usage", inputTokens: 5 };
           },
@@ -35,7 +37,11 @@ describe.skipIf(!databaseUrl)(
               ? {
                   streaming: true,
                   inputModalities: ["text"],
-                  thinking: { kind: "unverified" },
+                  thinking: {
+                    kind: "effort",
+                    values: ["low", "high"],
+                    default: "high",
+                  },
                 }
               : undefined,
         },
@@ -54,7 +60,11 @@ describe.skipIf(!databaseUrl)(
           id: "fixture-model",
           name: "Fixture model",
           preview: false,
-          thinking: { kind: "unverified" },
+          thinking: {
+            kind: "effort",
+            values: ["low", "high"],
+            default: "high",
+          },
         },
       });
       await new Promise<void>((resolve) =>
@@ -90,12 +100,14 @@ describe.skipIf(!databaseUrl)(
           body: JSON.stringify({
             modelId: "fixture-model",
             text: "Stored fixture question",
+            reasoningEffort: "low",
           }),
         });
         expect(run.status).toBe(200);
         const stream = await run.text();
         expect(stream).toContain("event: run.completed");
         expect(stream).toContain("Stored fixture answer");
+        expect(stream).not.toContain("progress");
         expect(providerCalls).toBe(1);
         const listed = await fetch(`${base}/local/conversations`, {
           headers: authorized,
@@ -123,6 +135,7 @@ describe.skipIf(!databaseUrl)(
               role: "assistant",
               content: "Stored fixture answer",
               status: "completed",
+              reasoningEffort: "low",
               usage: { inputTokens: 5 },
             },
           ],

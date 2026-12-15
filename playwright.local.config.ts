@@ -8,14 +8,17 @@ export default defineConfig({
   use: {
     ...devices["Desktop Chrome"],
     channel: "msedge",
-    baseURL: "http://127.0.0.1:3000",
+    baseURL: "http://127.0.0.1:3001",
   },
   webServer: {
     command:
-      "npm --prefix apps/web run build && npm --prefix apps/web run start -- --hostname 127.0.0.1",
-    url: "http://127.0.0.1:3000",
+      "npm --prefix apps/web run build && npm --prefix apps/web run start -- --hostname 127.0.0.1 --port 3001",
+    url: "http://127.0.0.1:3001",
     reuseExistingServer: false,
     timeout: 60_000,
-    env: { NEXT_PUBLIC_ELFI_LOCAL_INFERENCE: "true" },
+    env: {
+      NEXT_PUBLIC_ELFI_LOCAL_INFERENCE: "true",
+      NEXT_PUBLIC_ELFI_FIXTURE: "true",
+    },
   },
 });

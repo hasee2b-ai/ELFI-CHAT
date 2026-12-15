@@ -151,8 +151,9 @@ a:focus-visible {
 }
 .workspace {
   height: 100dvh;
-  min-height: 100dvh;
   display: grid;
+  /* Keep long conversation lists inside the viewport-sized grid row. */
+  grid-template-rows: minmax(0, 1fr);
   grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
   transition: grid-template-columns var(--motion-standard) var(--ease);
 }
@@ -161,6 +162,7 @@ a:focus-visible {
 }
 .sidebar {
   min-width: 0;
+  min-height: 0;
   background: var(--sidebar);
   border-right: 1px solid var(--border);
   display: flex;
@@ -204,6 +206,64 @@ a:focus-visible {
 .sidebar-body {
   border-top: 1px solid var(--border);
   padding: var(--space-8) var(--space-6);
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+.conversation-list {
+  display: grid;
+  gap: 2px;
+}
+.conversation-link {
+  min-width: 0;
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink-secondary);
+  text-align: left;
+  font-size: 13px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.conversation-link:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+.conversation-link[aria-current="page"] {
+  background: var(--active);
+  color: var(--ink);
+  font-weight: 600;
+}
+.conversation-link:disabled,
+.new-chat-button:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+.conversation-more,
+.load-older {
+  min-height: 44px;
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font-size: 13px;
+  padding: 8px 10px;
+}
+.conversation-more:hover,
+.load-older:hover {
+  text-decoration: underline;
+}
+.load-older {
+  display: block;
+  margin: 8px auto;
+}
+.message-usage {
+  color: var(--muted);
+  font-size: 12px;
+  margin-top: 10px;
 }
 .sidebar-section-label {
   font-size: 11px;
@@ -270,7 +330,6 @@ a:focus-visible {
 .main {
   min-width: 0;
   min-height: 0;
-  height: 100dvh;
   overflow: hidden;
   display: flex;
   flex-direction: column;
@@ -411,7 +470,7 @@ a:focus-visible {
     display: block;
   }
   .main {
-    min-height: 100dvh;
+    height: 100%;
   }
   .sidebar {
     position: fixed;
@@ -742,6 +801,8 @@ a:focus-visible {
   border: 0;
 }
 .transcript-scroll {
+  /* Keep positioned screen-reader status text inside this scroll container. */
+  position: relative;
   flex: 1;
   min-height: 0;
   overflow-y: auto;

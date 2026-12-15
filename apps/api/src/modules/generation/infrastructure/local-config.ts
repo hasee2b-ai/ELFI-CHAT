@@ -6,6 +6,8 @@ import type { SenseNovaRegion } from "./sensenova-adapter.js";
 export interface LocalInferenceConfig {
   readonly accessSecret: string;
   readonly apiKey: string;
+  readonly databaseUrl: string;
+  readonly principalId: string;
   readonly modelId: DocumentedSenseNovaModel;
   readonly region: SenseNovaRegion;
   readonly webOrigin: "http://127.0.0.1:3000";
@@ -42,9 +44,33 @@ export function parseLocalInferenceConfig(
   const region = values.SENSENOVA_REGION;
   if (!region || !isSenseNovaRegion(region))
     throw new Error("SENSENOVA_REGION must be international or mainland_china");
+  const principalId = values.LOCAL_PRINCIPAL_ID;
+  if (
+    !principalId ||
+    !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
+      principalId,
+    )
+  )
+    throw new Error("LOCAL_PRINCIPAL_ID must be a stable UUID");
+  const databaseUrl = values.DATABASE_URL;
+  if (!databaseUrl)
+    throw new Error("DATABASE_URL is required for local persistence");
+  let database: URL;
+  try {
+    database = new URL(databaseUrl);
+  } catch {
+    throw new Error("DATABASE_URL is invalid");
+  }
+  if (!(
+    ["postgres:", "postgresql:"].includes(database.protocol) &&
+    ["127.0.0.1", "localhost"].includes(database.hostname)
+  ))
+    throw new Error("Local persistence requires a loopback PostgreSQL URL");
   return {
     accessSecret,
     apiKey,
+    databaseUrl,
+    principalId,
     modelId,
     region,
     webOrigin: "http://127.0.0.1:3000",

@@ -22,6 +22,8 @@ export interface TrustedGenerationContext {
   readonly principalId: string;
   readonly idempotencyKey: unknown;
   readonly signal?: AbortSignal;
+  /** Canonical submission intent hash from a trusted persistence coordinator. */
+  readonly requestFingerprint?: string;
 }
 
 export class GenerationEngine {
@@ -53,9 +55,9 @@ export class GenerationEngine {
     ) {
       throw new GenerationError("UNSUPPORTED_CAPABILITY");
     }
-    const fingerprint = createHash("sha256")
-      .update(JSON.stringify(request))
-      .digest("hex");
+    const fingerprint =
+      context.requestFingerprint ??
+      createHash("sha256").update(JSON.stringify(request)).digest("hex");
     const release = this.admission.reserve(
       context.principalId,
       key,

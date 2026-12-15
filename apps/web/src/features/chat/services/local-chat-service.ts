@@ -6,9 +6,148 @@ import type {
   ChatSubmitOptions,
 } from "../types";
 
-const localOrigin = "http://127.0.0.1:4100";
+// The fixed fixture port is compiled only into the opt-in browser-test build.
+const localOrigin =
+  process.env.NEXT_PUBLIC_ELFI_FIXTURE === "true"
+    ? "http://127.0.0.1:4101"
+    : "http://127.0.0.1:4100";
 const commonHeaders = { "X-Elfi-Local": "1" };
 const maxFrameBytes = 64_000;
+const uuid =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+export interface LocalConversationSummary {
+  id: string;
+  title: string;
+  lastActivityAt: string;
+}
+export interface LocalStoredMessage {
+  id: string;
+  sequence: number;
+  role: "user" | "assistant";
+  content: string;
+  status: "completed" | "streaming" | "interrupted" | "failed";
+  errorCode?: string;
+  firstTextLatencyMs?: number;
+  totalDurationMs?: number;
+  usage?: { inputTokens?: number; outputTokens?: number; totalTokens?: number };
+}
+
+export async function loadLocalConversations(
+  cursor?: string,
+  fetcher: typeof fetch = fetch,
+): Promise<{ items: LocalConversationSummary[]; nextCursor?: string }> {
+  const query = new URLSearchParams({ limit: "50" });
+  if (cursor) query.set("cursor", cursor);
+  const response = await fetcher(
+    `${localOrigin}/local/conversations?${query}`,
+    { credentials: "include", headers: commonHeaders, cache: "no-store" },
+  );
+  if (!response.ok)
+    throw new LocalChatFailure("Conversation history is unavailable.");
+  const value: unknown = await response.json();
+  if (!record(value) || !Array.isArray(value.items))
+    throw new LocalChatFailure("Conversation history is invalid.");
+  const items: LocalConversationSummary[] = value.items.map((item: unknown) => {
+    if (
+      !record(item) ||
+      typeof item.id !== "string" ||
+      !uuid.test(item.id) ||
+      typeof item.title !== "string" ||
+      typeof item.lastActivityAt !== "string"
+    )
+      throw new LocalChatFailure("Conversation history is invalid.");
+    return {
+      id: item.id,
+      title: item.title,
+      lastActivityAt: item.lastActivityAt,
+    };
+  });
+  return {
+    items,
+    ...(typeof value.nextCursor === "string"
+      ? { nextCursor: value.nextCursor }
+      : {}),
+  };
+}
+
+export async function loadLocalConversation(
+  id: string,
+  before?: number,
+  fetcher: typeof fetch = fetch,
+): Promise<{ messages: LocalStoredMessage[]; nextBefore?: number }> {
+  if (!uuid.test(id)) throw new LocalChatFailure("Conversation was not found.");
+  const query = new URLSearchParams({ limit: "50" });
+  if (before !== undefined) query.set("before", String(before));
+  const path =
+    before === undefined
+      ? `${localOrigin}/local/conversations/${id}?${query}`
+      : `${localOrigin}/local/conversations/${id}/messages?${query}`;
+  const response = await fetcher(path, {
+    credentials: "include",
+    headers: commonHeaders,
+    cache: "no-store",
+  });
+  if (response.status === 404)
+    throw new LocalChatFailure("Conversation was not found.");
+  if (!response.ok)
+    throw new LocalChatFailure("Conversation could not be restored.");
+  const value: unknown = await response.json();
+  if (!record(value) || !Array.isArray(value.messages))
+    throw new LocalChatFailure("Conversation data is invalid.");
+  const messages: LocalStoredMessage[] = value.messages.map((item: unknown) => {
+    if (
+      !record(item) ||
+      typeof item.id !== "string" ||
+      !uuid.test(item.id) ||
+      typeof item.sequence !== "number" ||
+      !Number.isSafeInteger(item.sequence) ||
+      item.sequence < 1 ||
+      (item.role !== "user" && item.role !== "assistant") ||
+      typeof item.content !== "string" ||
+      !storedStatus(item.status)
+    )
+      throw new LocalChatFailure("Conversation data is invalid.");
+    return {
+      id: item.id,
+      sequence: item.sequence,
+      role: item.role,
+      content: item.content,
+      status: item.status,
+      ...(typeof item.errorCode === "string"
+        ? { errorCode: item.errorCode }
+        : {}),
+      ...(typeof item.firstTextLatencyMs === "number"
+        ? { firstTextLatencyMs: item.firstTextLatencyMs }
+        : {}),
+      ...(typeof item.totalDurationMs === "number"
+        ? { totalDurationMs: item.totalDurationMs }
+        : {}),
+      ...(record(item.usage)
+        ? {
+            usage: {
+              ...(typeof item.usage.inputTokens === "number"
+                ? { inputTokens: item.usage.inputTokens }
+                : {}),
+              ...(typeof item.usage.outputTokens === "number"
+                ? { outputTokens: item.usage.outputTokens }
+                : {}),
+              ...(typeof item.usage.totalTokens === "number"
+                ? { totalTokens: item.usage.totalTokens }
+                : {}),
+            },
+          }
+        : {}),
+    };
+  });
+  const nextBefore =
+    typeof value.nextBefore === "number" &&
+    Number.isSafeInteger(value.nextBefore) &&
+    value.nextBefore > 0
+      ? value.nextBefore
+      : undefined;
+  return { messages, ...(nextBefore === undefined ? {} : { nextBefore }) };
+}
 
 const safeStreamFailureMessages: Readonly<Record<string, string>> = {
   PROVIDER_AUTH_FAILED: "The AI provider rejected the server credentials.",
@@ -18,9 +157,11 @@ const safeStreamFailureMessages: Readonly<Record<string, string>> = {
   PROVIDER_TIMEOUT: "The AI provider took too long to respond.",
   PROVIDER_UNAVAILABLE: "The AI provider is temporarily unavailable.",
   GENERATION_FAILED: "The response could not be completed.",
+  STORAGE_UNAVAILABLE:
+    "The response could not be saved. Reopen the conversation to check its status.",
 };
 
-function safeStreamFailure(code: string): string {
+export function safeStreamFailure(code: string): string {
   if (!Object.hasOwn(safeStreamFailureMessages, code))
     return "Response unavailable.";
   const message = safeStreamFailureMessages[code];
@@ -31,6 +172,14 @@ export class LocalChatFailure extends ChatServiceFailure {}
 
 function record(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function storedStatus(value: unknown): value is LocalStoredMessage["status"] {
+  return (
+    value === "completed" ||
+    value === "streaming" ||
+    value === "interrupted" ||
+    value === "failed"
+  );
 }
 
 export async function localSessionActive(
@@ -127,7 +276,10 @@ export class LocalChatService implements ChatService {
         },
         body: JSON.stringify({
           modelId: options.modelId,
-          messages: options.messages,
+          text,
+          ...(options.conversationId
+            ? { conversationId: options.conversationId }
+            : {}),
         }),
         signal: options.signal,
         cache: "no-store",
@@ -168,7 +320,16 @@ export class LocalChatService implements ChatService {
           (started && event.type === "run.started")
         )
           throw new LocalChatFailure("Response order was invalid.");
-        if (event.type === "run.started") started = true;
+        if (event.type === "run.started") {
+          started = true;
+          if (event.conversationId)
+            onEvent({
+              type: "accepted",
+              conversationId: event.conversationId,
+              userMessageId: event.userMessageId,
+              assistantMessageId: event.assistantMessageId,
+            });
+        }
         runId = event.runId;
         if (event.type === "message.delta") {
           hasAnswerText = true;
@@ -231,6 +392,9 @@ type LocalEvent =
       type: "run.started" | "run.completed" | "run.cancelled";
       runId: string;
       sequence: number;
+      conversationId?: string;
+      userMessageId?: string;
+      assistantMessageId?: string;
     }
   | {
       type: "usage";
@@ -285,8 +449,32 @@ export function parseLocalEvent(value: unknown): LocalEvent {
     value.type === "run.started" ||
     value.type === "run.completed" ||
     value.type === "run.cancelled"
-  )
+  ) {
+    if (value.type === "run.started") {
+      const ids = [
+        value.conversationId,
+        value.userMessageId,
+        value.assistantMessageId,
+      ];
+      if (
+        ids.some((id) => id !== undefined) &&
+        !ids.every((id) => typeof id === "string" && uuid.test(id))
+      )
+        throw new LocalChatFailure("Response event was invalid.");
+      return {
+        ...base,
+        type: value.type,
+        ...(typeof value.conversationId === "string"
+          ? {
+              conversationId: value.conversationId,
+              userMessageId: String(value.userMessageId),
+              assistantMessageId: String(value.assistantMessageId),
+            }
+          : {}),
+      };
+    }
     return { ...base, type: value.type };
+  }
   throw new LocalChatFailure("Response event was invalid.");
 }
 

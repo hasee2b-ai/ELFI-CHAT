@@ -38,7 +38,7 @@ type LatticeCssProperties = CSSProperties & {
 
 export interface LatticeLoaderProps {
   readonly status: LatticeStatus;
-  readonly startedAt: number;
+  readonly startedAt?: number;
   readonly elapsed?: number;
   readonly label?: string;
   readonly doneLabel?: string;
@@ -215,6 +215,7 @@ export function LatticeLoader({
       paint(elapsed ?? 0);
       return;
     }
+    if (startedAt === undefined) return;
     paint((performance.now() - startedAt) / 1000);
     intervalRef.current = setInterval(
       () => paint((performance.now() - startedAt) / 1000),

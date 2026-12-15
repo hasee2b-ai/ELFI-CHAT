@@ -7,4 +7,89 @@ datasource db {
   provider = "postgresql"
 }
 
-// Application models begin in Phase 02 after identity and retention decisions.
+enum PrincipalKind {
+  LOCAL_DEVELOPMENT
+}
+
+enum MessageRole {
+  USER
+  ASSISTANT
+}
+
+enum GenerationRunStatus {
+  PENDING
+  RUNNING
+  CANCELLING
+  COMPLETED
+  CANCELLED
+  FAILED
+  TIMED_OUT
+  INTERRUPTED
+}
+
+model Principal {
+  id            String          @id @db.Uuid
+  kind          PrincipalKind
+  createdAt     DateTime        @default(now()) @db.Timestamptz(3)
+  conversations Conversation[]
+  runs          GenerationRun[]
+}
+
+model Conversation {
+  id                  String          @id @db.Uuid
+  ownerId             String          @db.Uuid
+  title               String          @db.VarChar(120)
+  createdAt           DateTime        @default(now()) @db.Timestamptz(3)
+  lastActivityAt      DateTime        @default(now()) @db.Timestamptz(3)
+  nextMessageSequence Int             @default(1)
+  owner               Principal       @relation(fields: [ownerId], references: [id], onDelete: Restrict)
+  messages            Message[]
+  runs                GenerationRun[]
+
+  @@unique([id, ownerId])
+  @@index([ownerId, lastActivityAt(sort: Desc), id(sort: Desc)])
+}
+
+model Message {
+  id                String          @id @db.Uuid
+  conversationId    String          @db.Uuid
+  sequence          Int
+  role              MessageRole
+  content           String          @db.Text
+  createdAt         DateTime        @default(now()) @db.Timestamptz(3)
+  conversation      Conversation    @relation(fields: [conversationId], references: [id], onDelete: Restrict)
+  userRuns          GenerationRun[] @relation("RunUserMessage")
+  assistantRun      GenerationRun?  @relation("RunAssistantMessage")
+
+  @@unique([id, conversationId])
+  @@unique([conversationId, sequence])
+}
+
+model GenerationRun {
+  id                 String              @id @db.Uuid
+  ownerId            String              @db.Uuid
+  conversationId     String              @db.Uuid
+  userMessageId      String              @db.Uuid
+  assistantMessageId String              @unique @db.Uuid
+  modelId            String              @db.VarChar(100)
+  status             GenerationRunStatus @default(PENDING)
+  idempotencyKey     String              @db.VarChar(128)
+  requestHash        String              @db.Char(64)
+  safeErrorCode      String?             @db.VarChar(64)
+  acceptedAt         DateTime            @default(now()) @db.Timestamptz(3)
+  startedAt          DateTime?           @db.Timestamptz(3)
+  finishedAt         DateTime?           @db.Timestamptz(3)
+  firstTextLatencyMs Int?
+  totalDurationMs    Int?
+  inputTokens        Int?
+  outputTokens       Int?
+  totalTokens        Int?
+  owner              Principal           @relation(fields: [ownerId], references: [id], onDelete: Restrict)
+  conversation       Conversation        @relation(fields: [conversationId, ownerId], references: [id, ownerId], onDelete: Restrict)
+  userMessage        Message             @relation("RunUserMessage", fields: [userMessageId, conversationId], references: [id, conversationId], onDelete: Restrict)
+  assistantMessage   Message             @relation("RunAssistantMessage", fields: [assistantMessageId, conversationId], references: [id, conversationId], onDelete: Restrict)
+
+  @@unique([ownerId, idempotencyKey])
+  @@unique([assistantMessageId, conversationId])
+  @@index([conversationId, acceptedAt, id])
+}

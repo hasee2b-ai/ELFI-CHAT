@@ -11,6 +11,8 @@ const valid: NodeJS.ProcessEnv = {
   SENSENOVA_API_KEY: "fixture-api-key-no-provider-call",
   SENSENOVA_REGION: "international",
   SENSENOVA_MODEL: "sensenova-6.8-flash-lite",
+  LOCAL_PRINCIPAL_ID: "11111111-1111-4111-8111-111111111111",
+  DATABASE_URL: "postgresql://fixture:fixture@127.0.0.1:55432/fixture",
 };
 
 describe("protected local configuration", () => {
@@ -25,6 +27,8 @@ describe("protected local configuration", () => {
       { SENSENOVA_MODEL: "invented-model" },
       { SENSENOVA_MODEL: "sensenova-6.7-flash-lite" },
       { SENSENOVA_REGION: "unknown" },
+      { LOCAL_PRINCIPAL_ID: "invalid" },
+      { DATABASE_URL: "postgresql://fixture:fixture@remote.invalid/fixture" },
     ]) {
       expect(() =>
         parseLocalInferenceConfig({ ...valid, ...change }),

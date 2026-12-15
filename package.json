@@ -18,7 +18,8 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "db:validate": "pnpm --filter @elfi-chat/api db:validate",
-    "db:generate": "pnpm --filter @elfi-chat/api db:generate"
+    "db:generate": "pnpm --filter @elfi-chat/api db:generate",
+    "test:db": "pnpm --filter @elfi-chat/api test:db"
   },
   "devDependencies": {
     "@playwright/test": "1.66.0",

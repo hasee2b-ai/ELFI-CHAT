@@ -1,10 +1,14 @@
 # ELFI CHAT architecture
 
+## Phase 06 protected persistence
+
+The approved four-model PostgreSQL schema is implemented in `apps/api/prisma`. `apps/api/src/modules/conversations` provides an application repository contract, a Prisma adapter, and a narrow generation-persistence coordinator. The protected local composition establishes a stable configured development principal, acquires an exclusive PostgreSQL advisory lock, reconciles prior nonterminal runs, and only then accepts requests. Production `AppModule` remains health-only. Short acceptance and terminal transactions surround, but never enclose, provider streaming. Server-side context comes from owned completed message pairs rather than browser-supplied history. See [database design](DATABASE_DESIGN.md) and [ADR 0007](adr/0007-protected-local-persistence.md).
+
 ## Phase 05 Gate A: documented adapter and sealed local access
 
 `SenseNovaAdapter` implements the existing `AIProvider` port using Node fetch and a bounded SSE parser. It translates documented SenseNova text deltas and actual usage into the provider-independent engine. It ignores provider reasoning output under the unresolved reasoning-data policy. The server requires an explicit `international` or `mainland_china` region and selects the corresponding fixed official HTTPS endpoint. The local catalog accepts only the currently documented `sensenova-6.8-flash-lite` preview candidate; no account entitlement or thinking-control field is assumed. See [provider evidence](SENSENOVA_EVIDENCE.md).
 
-`local-main.ts` is a separate development-only composition, not an import of production `AppModule`. It binds a protected local HTTP server to loopback, composes the existing engine and admission controls, and serves only an authenticated local session, safe model metadata, and POST SSE runs. The normal API remains health-only. The web bundle enables the local bridge only with an explicit public build flag; no key or long-lived access secret is bundled. Chat state remains in React memory and is lost on reload. See [ADR 0006](adr/0006-protected-local-inference.md).
+`local-main.ts` is a separate development-only composition, not an import of production `AppModule`. It binds a protected local HTTP server to loopback, composes the existing engine and admission controls, and serves an authenticated local session, safe model metadata, owner-scoped conversation reads, and POST SSE runs. The normal API remains health-only. The web bundle enables the local bridge only with an explicit public build flag; no key or long-lived access secret is bundled. Draft and active stream state remain in React memory; completed history is restored from PostgreSQL. See [ADR 0006](adr/0006-protected-local-inference.md).
 
 ## Phase 04 generation core
 
@@ -12,7 +16,7 @@
 
 The application admits only trusted server-supplied principals and validated idempotency keys. It hashes validated text input and model ID for same-key conflict detection, but stores no prompt in the admission maps. The frontend `ChatService` remains disabled in normal use. The protected local service maps versioned SSE events into its existing `delta` and terminal UI events; browser and backend contracts do not import each other's framework code.
 
-Current in-memory controls are process-local and reset on restart. They are not durable, distributed, owner-scoped billing controls, or a substitute for authentication. No application tables or migrations were added. PostgreSQL-backed reservations and recovery remain Phase 06 work; a publicly reachable inference route remains prohibited until a real access boundary exists.
+The original request-window quota and concurrency controls remain process-local and reset on restart. Phase 06 adds durable owner-scoped run records and idempotency uniqueness, but neither exactly-once upstream execution nor billing quotas. A publicly reachable inference route remains prohibited until a real authentication and authorization boundary exists.
 
 Lifecycle: `pending → running → completed|failed|timed_out`; cancellation passes through `cancelling → cancelled`, including before provider invocation. The first terminal state wins; a completed run cannot become cancelled. The engine releases admission capacity at the terminal transition, including when a stream stalls or is never consumed. `shutdown()` cancels local sessions. A deadline aborts the local provider signal but cannot prove that the upstream provider stopped work or billing. The provider iterator is asked to close without blocking resource release. No automatic replay occurs after partial output.
 
@@ -37,7 +41,7 @@ API owns session verification and resource ownership; Next may render the shell 
 
 ## Generation lifecycle
 
-The future server must atomically reserve a run and user message with a client idempotency key, ownership/version check, and per-conversation active-run constraint. It should flush bounded SSE events and persist terminal status and usage. The SenseNova adapter's frame handling, reasoning data policy, and cancellation mapping require verified provider documentation before implementation. On abort, timeout, provider error, or shutdown, mark runs terminal and release reservations. Do not retry after any content was emitted. A pre-first-token retry must be bounded and proven safe against duplicate billing; default to no automatic replay until provider idempotency is known.
+The protected local server atomically accepts a run and its two messages with owner-scoped idempotency and a per-conversation active-run constraint. It flushes bounded SSE deltas while retaining output in memory, then persists terminal status, content, and available usage before a successful terminal event. Phase 07 must add production session ownership before these routes can be mounted publicly. Upstream cancellation and billing effects remain unverified. No provider request is automatically replayed after a crash or partial output.
 
 ## Growth path
 

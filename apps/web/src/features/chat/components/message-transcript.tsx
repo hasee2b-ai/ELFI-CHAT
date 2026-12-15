@@ -67,6 +67,17 @@ export function MessageTranscript({
                   {message.errorReason}
                 </p>
               )}
+              {message.usage && (
+                <p className="message-usage">
+                  {message.usage.inputTokens !== undefined
+                    ? `${message.usage.inputTokens} input tokens`
+                    : "Input usage unavailable"}
+                  {" · "}
+                  {message.usage.outputTokens !== undefined
+                    ? `${message.usage.outputTokens} output tokens`
+                    : "Output usage unavailable"}
+                </p>
+              )}
               {!message.timing && message.status !== "completed" && (
                 <span className="message-status">
                   {message.status === "streaming"

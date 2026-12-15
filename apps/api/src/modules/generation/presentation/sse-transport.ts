@@ -8,6 +8,14 @@ import type {
   TrustedGenerationContext,
 } from "../application/generation-engine.js";
 
+export interface StreamPersistenceHooks {
+  observe(
+    event: GenerationEvent,
+    runtimeStatus: string,
+  ): Promise<GenerationEvent>;
+  close(runtimeStatus: string): Promise<void>;
+}
+
 const terminalEvents = new Set<GenerationEvent["type"]>([
   "run.completed",
   "run.cancelled",
@@ -44,6 +52,24 @@ export async function handleGenerationStream(
     return;
   }
 
+  await handlePreparedGenerationStream(
+    session,
+    request,
+    response,
+    limits,
+    requestId,
+  );
+}
+
+/** The persistence coordinator has committed acceptance before this function flushes headers. */
+export async function handlePreparedGenerationStream(
+  session: GenerationSession,
+  request: IncomingMessage,
+  response: ServerResponse,
+  limits: GenerationLimits,
+  requestId: string,
+  hooks?: StreamPersistenceHooks,
+): Promise<void> {
   const onDisconnect = () => {
     if (!response.writableEnded) session.cancel();
   };
@@ -68,8 +94,9 @@ export async function handleGenerationStream(
   let terminalSent = false;
   let lastSequence = 0;
   try {
-    for await (const event of session.events()) {
+    for await (const item of session.events()) {
       if (response.destroyed) break;
+      const event = hooks ? await hooks.observe(item, session.status) : item;
       await writeFrame(response, event, limits);
       lastSequence = event.sequence;
       if (terminalEvents.has(event.type)) {
@@ -86,7 +113,7 @@ export async function handleGenerationStream(
       };
       await writeFrame(response, fallback, limits);
     }
-  } catch {
+  } catch (error: unknown) {
     session.cancel();
     if (!response.destroyed && !terminalSent) {
       try {
@@ -94,7 +121,11 @@ export async function handleGenerationStream(
           type: "run.failed",
           runId: session.runId,
           sequence: ++lastSequence,
-          code: "GENERATION_FAILED",
+          code:
+            error instanceof GenerationError &&
+            error.code === "STORAGE_UNAVAILABLE"
+              ? "STORAGE_UNAVAILABLE"
+              : "GENERATION_FAILED",
         };
         await writeFrame(response, fallback, limits);
       } catch {
@@ -105,6 +136,11 @@ export async function handleGenerationStream(
     request.off("aborted", onDisconnect);
     response.off("close", onDisconnect);
     session.cancel();
+    try {
+      await hooks?.close(session.status);
+    } catch {
+      /* Recovery records a nonterminal durable run. */
+    }
     if (!response.destroyed) response.end();
   }
 }

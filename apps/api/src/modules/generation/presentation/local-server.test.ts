@@ -6,6 +6,8 @@ import { LocalAdmission } from "../infrastructure/local-admission.js";
 import { createSenseNovaCatalog } from "../infrastructure/sensenova-catalog.js";
 import { createLocalInferenceServer } from "./local-server.js";
 import type { AIProvider } from "../application/contracts.js";
+import { PersistentGeneration } from "../../conversations/application/persistent-generation.js";
+import type { ConversationRepository } from "../../conversations/application/contracts.js";
 
 const origin = "http://127.0.0.1:3000";
 const accessSecret = "fixture-local-access-secret-32-characters";
@@ -43,10 +45,46 @@ async function harness() {
     new LocalAdmission(limits),
     limits,
   );
+  const remembered = new Map<string, string>();
+  const repository: ConversationRepository = {
+    async ensureLocalPrincipal() {},
+    async list() {
+      return { items: [] };
+    },
+    async get() {
+      return null;
+    },
+    async completedContext() {
+      return [];
+    },
+    async findIdempotency(_owner, key) {
+      const requestHash = remembered.get(key);
+      return requestHash ? { requestHash } : null;
+    },
+    async accept(input) {
+      remembered.set(input.key, input.requestHash);
+      return {
+        conversationId: "11111111-1111-4111-8111-111111111111",
+        userMessageId: "22222222-2222-4222-8222-222222222222",
+        assistantMessageId: "33333333-3333-4333-8333-333333333333",
+      };
+    },
+    async markRunning() {},
+    async finish() {
+      return true;
+    },
+    async recoverInterrupted() {
+      return 0;
+    },
+    async close() {},
+  };
   const server = createLocalInferenceServer({
     accessSecret,
     webOrigin: origin,
-    engine,
+    principalId: "11111111-1111-4111-8111-111111111111",
+    repository,
+    generation: new PersistentGeneration(repository, engine, limits),
+    accessReady: () => true,
     limits,
     publicModel,
   });
@@ -137,7 +175,7 @@ describe("protected local inference boundary", () => {
         },
         body: JSON.stringify({
           modelId,
-          messages: [{ role: "user", content: "fixture question" }],
+          text: "fixture question",
         }),
       });
     const first = await request();
@@ -166,7 +204,7 @@ describe("protected local inference boundary", () => {
       headers,
       body: JSON.stringify({
         modelId,
-        messages: [{ role: "user", content: "text" }],
+        text: "text",
         providerUrl: "http://evil.invalid",
       }),
     });
@@ -176,7 +214,7 @@ describe("protected local inference boundary", () => {
       headers,
       body: JSON.stringify({
         modelId: "unlisted-model",
-        messages: [{ role: "user", content: "text" }],
+        text: "text",
       }),
     });
     expect(unlistedModel.status).toBe(422);
@@ -185,7 +223,7 @@ describe("protected local inference boundary", () => {
       headers,
       body: JSON.stringify({
         modelId,
-        messages: [{ role: "user", content: "text" }],
+        text: "text",
         thinking: "high",
       }),
     });
@@ -195,7 +233,7 @@ describe("protected local inference boundary", () => {
       headers,
       body: JSON.stringify({
         modelId,
-        messages: [{ role: "user", content: "x".repeat(33_000) }],
+        text: "x".repeat(33_000),
       }),
     });
     expect(oversized.status).toBe(413);

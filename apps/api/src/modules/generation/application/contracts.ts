@@ -43,6 +43,9 @@ export type GenerationEvent =
       readonly type: "run.started";
       readonly runId: string;
       readonly sequence: number;
+      readonly conversationId?: string;
+      readonly userMessageId?: string;
+      readonly assistantMessageId?: string;
     }
   | {
       readonly type: "message.delta";
@@ -73,6 +76,7 @@ export type GenerationEvent =
         | "PROVIDER_ACCESS_DENIED"
         | "PROVIDER_RATE_LIMITED"
         | "PROVIDER_TIMEOUT"
+        | "STORAGE_UNAVAILABLE"
         | "GENERATION_FAILED";
     };
 

@@ -1,8 +1,10 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ChatWorkspace } from "../features/chat/components/chat-workspace";
 import { LocalInferenceWorkspace } from "../features/chat/components/local-inference-workspace";
+import { loadLocalConversations } from "../features/chat/services/local-chat-service";
+import type { LocalConversationSummary } from "../features/chat/services/local-chat-service";
 import { AppearanceControl } from "./appearance-control";
 import type { Theme } from "./appearance-control";
 
@@ -23,16 +25,89 @@ function Brand({ compact = false }: { compact?: boolean }) {
 }
 
 export function WorkspaceShell() {
+  const localEnabled = process.env.NEXT_PUBLIC_ELFI_LOCAL_INFERENCE === "true";
   const [theme, setTheme] = useState<Theme>("system");
   const [navigationOpen, setNavigationOpen] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
   const [interactive, setInteractive] = useState(false);
   const [resetVersion, setResetVersion] = useState(0);
+  const [historyState, setHistoryState] = useState<
+    "idle" | "loading" | "ready" | "error"
+  >("idle");
+  const [conversations, setConversations] = useState<
+    LocalConversationSummary[]
+  >([]);
+  const [historyCursor, setHistoryCursor] = useState<string>();
+  const [selectedConversationId, setSelectedConversationId] =
+    useState<string>();
+  const [generationBusy, setGenerationBusy] = useState(false);
   const menuButton = useRef<HTMLButtonElement>(null);
   const closeButton = useRef<HTMLButtonElement>(null);
   const drawer = useRef<HTMLElement>(null);
   const wasOpen = useRef(false);
   const focusComposerOnClose = useRef(false);
+
+  const refreshHistory = useCallback(async () => {
+    setHistoryState("loading");
+    try {
+      const page = await loadLocalConversations();
+      setConversations(page.items);
+      setHistoryCursor(page.nextCursor);
+      setHistoryState("ready");
+    } catch {
+      setHistoryState("error");
+    }
+  }, []);
+  async function loadMoreHistory() {
+    if (!historyCursor || historyState === "loading") return;
+    setHistoryState("loading");
+    try {
+      const page = await loadLocalConversations(historyCursor);
+      setConversations((current) => [...current, ...page.items]);
+      setHistoryCursor(page.nextCursor);
+      setHistoryState("ready");
+    } catch {
+      setHistoryState("error");
+    }
+  }
+  const handleLocalReady = useCallback(() => {
+    void refreshHistory();
+  }, [refreshHistory]);
+  const handleConversationAccepted = useCallback((id: string) => {
+    setSelectedConversationId(id);
+    window.history.replaceState(
+      null,
+      "",
+      `?conversation=${encodeURIComponent(id)}`,
+    );
+  }, []);
+
+  useEffect(() => {
+    if (!localEnabled) return;
+    let active = true;
+    queueMicrotask(() => {
+      const id = new URLSearchParams(window.location.search).get(
+        "conversation",
+      );
+      if (active && id && /^[0-9a-f-]{36}$/i.test(id))
+        setSelectedConversationId(id);
+    });
+    return () => {
+      active = false;
+    };
+  }, [localEnabled]);
+
+  function selectConversation(id: string) {
+    if (generationBusy) return;
+    setSelectedConversationId(id);
+    setResetVersion((current) => current + 1);
+    window.history.replaceState(
+      null,
+      "",
+      `?conversation=${encodeURIComponent(id)}`,
+    );
+    if (navigationOpen) setNavigationOpen(false);
+  }
 
   useEffect(() => {
     let active = true;
@@ -101,6 +176,10 @@ export function WorkspaceShell() {
     setNavigationOpen(false);
   }
   function newChat() {
+    if (generationBusy) return;
+    setSelectedConversationId(undefined);
+    if (localEnabled)
+      window.history.replaceState(null, "", window.location.pathname);
     setResetVersion((current) => current + 1);
     if (navigationOpen) {
       focusComposerOnClose.current = true;
@@ -155,16 +234,66 @@ export function WorkspaceShell() {
             className="new-chat-button"
             type="button"
             onClick={newChat}
+            disabled={generationBusy}
+            title={
+              generationBusy
+                ? "Wait for the current response or stop it"
+                : "New chat"
+            }
             aria-label="New chat"
-            title="New chat"
           >
             <span aria-hidden="true">+</span>
             {(!collapsed || navigationOpen) && <span>New chat</span>}
           </button>
           <div className="sidebar-section-label">Conversations</div>
-          {!collapsed && (
+          {(!collapsed || navigationOpen) && (
             <>
-              <p>No conversations yet.</p>
+              {historyState === "loading" ? (
+                <p role="status">Loading conversations…</p>
+              ) : historyState === "error" ? (
+                <p role="alert">Conversation history is unavailable.</p>
+              ) : conversations.length ? (
+                <nav
+                  aria-label="Saved conversations"
+                  className="conversation-list"
+                >
+                  {conversations.map((conversation) => (
+                    <button
+                      key={conversation.id}
+                      type="button"
+                      className="conversation-link"
+                      aria-current={
+                        selectedConversationId === conversation.id
+                          ? "page"
+                          : undefined
+                      }
+                      disabled={generationBusy}
+                      title={
+                        generationBusy
+                          ? "Wait for the current response or stop it"
+                          : conversation.title
+                      }
+                      onClick={() => selectConversation(conversation.id)}
+                    >
+                      {conversation.title}
+                    </button>
+                  ))}
+                </nav>
+              ) : (
+                <p>No conversations yet.</p>
+              )}
+              {historyCursor && (
+                <button
+                  type="button"
+                  className="conversation-more"
+                  disabled={historyState === "loading"}
+                  onClick={() => {
+                    void loadMoreHistory();
+                  }}
+                >
+                  Load more conversations
+                </button>
+              )}
             </>
           )}
         </div>
@@ -213,12 +342,25 @@ export function WorkspaceShell() {
                 <path d="M4 7h16M4 12h16M4 17h16" />
               </svg>
             </button>
-            <span className="topbar-title">New conversation</span>
+            <span className="topbar-title">
+              {conversations.find((item) => item.id === selectedConversationId)
+                ?.title ?? "New conversation"}
+            </span>
           </div>
           <AppearanceControl theme={theme} onChange={chooseTheme} />
         </header>
-        {process.env.NEXT_PUBLIC_ELFI_LOCAL_INFERENCE === "true" ? (
-          <LocalInferenceWorkspace resetVersion={resetVersion} />
+        {localEnabled ? (
+          <LocalInferenceWorkspace
+            resetVersion={resetVersion}
+            conversationId={selectedConversationId}
+            busy={generationBusy}
+            onReady={handleLocalReady}
+            onAccepted={handleConversationAccepted}
+            onBusyChange={setGenerationBusy}
+            onGenerationSettled={() => {
+              void refreshHistory();
+            }}
+          />
         ) : (
           <ChatWorkspace resetVersion={resetVersion} />
         )}

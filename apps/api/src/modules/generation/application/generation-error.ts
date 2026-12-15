@@ -12,7 +12,10 @@ export type GenerationErrorCode =
   | "IDEMPOTENCY_CONFLICT"
   | "DUPLICATE_REQUEST"
   | "CAPACITY_EXCEEDED"
-  | "GENERATION_FAILED";
+  | "GENERATION_FAILED"
+  | "CONVERSATION_NOT_FOUND"
+  | "CONTEXT_LIMIT_EXCEEDED"
+  | "STORAGE_UNAVAILABLE";
 
 const definitions: Record<
   GenerationErrorCode,
@@ -50,6 +53,15 @@ const definitions: Record<
     message: "Generation capacity is unavailable",
   },
   GENERATION_FAILED: { status: 502, message: "Generation failed" },
+  CONVERSATION_NOT_FOUND: { status: 404, message: "Conversation not found" },
+  CONTEXT_LIMIT_EXCEEDED: {
+    status: 422,
+    message: "Conversation is too long for the current request limit",
+  },
+  STORAGE_UNAVAILABLE: {
+    status: 503,
+    message: "Conversation storage is unavailable",
+  },
 };
 
 export class GenerationError extends Error {

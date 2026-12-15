@@ -1,8 +1,12 @@
 # ELFI CHAT product requirements
 
+## Phase 06 delivery boundary
+
+The protected local composition now persists owned text conversations, ordered messages, generation outcomes, measured timing, and provider-reported usage when available. History loads after local-session establishment and can be restored across reloads without another provider request. The normal production API remains health-only, and production authentication is reserved for Phase 07. New chat remains unsaved until an accepted generation. Browser draft and active stream state remain transient. The newly supplied SenseNova thinking and multimodal parameter documentation informs later authorized work; no reasoning selector, image input, or tool feature was added in Phase 06.
+
 ## Phase 05 evidence gate
 
-Phase 05 uses one explicitly configured, publicly documented SenseNova preview model in a protected local session. An authorized international live request verified account access and incremental answer text for `sensenova-6.8-flash-lite`; that request provided no usage event. The mandatory thinking-level selector remains outstanding: the consulted official guides do not document an exact request field and allowed values, so no selector or guessed parameter is presented. Chat state remains temporary and is not persisted across reloads. No public production inference is enabled.
+Phase 05 uses one explicitly configured SenseNova preview model in a protected local session. An authorized international live request verified account access and incremental answer text for `sensenova-6.8-flash-lite`; that request provided no usage event. The mandatory thinking-level selector remains outstanding. The product owner later supplied international documentation naming candidate controls, but live account behavior and a separate completion checkpoint remain unverified; no selector or guessed parameter is presented. No public production inference is enabled.
 
 ## Phase 04 delivery boundary
 
@@ -21,7 +25,7 @@ An authenticated, personal AI workspace for people who need fast, readable, pers
 - Sign in/out and secure sessions. Each user sees only their own conversations.
 - Create, rename, delete, search, and paginate conversations; group the sidebar by local-calendar date.
 - Send text, stream final assistant content, stop a generation, edit a user message, and regenerate an assistant response. Editing creates a new branch from that message; retain prior versions for audit and navigation.
-- Select only enabled models. Show a thinking control only when an exact documented provider parameter and allowed values are verified for that model. Current documented SenseNova models have no verified thinking control, so the selector is absent.
+- Select only enabled models. Show a thinking control only after exact provider parameters, accepted values, and account behavior are verified for that model. The selector remains absent pending its separate checkpoint.
 - Render safe Markdown and highlighted code; copy message/code. Responsive desktop/tablet/mobile, keyboard operation, light/dark/system theme.
 - Persist completed and interrupted runs and usage when reported. Search is scoped to the owner.
 

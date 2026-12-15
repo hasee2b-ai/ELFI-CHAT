@@ -24,4 +24,6 @@ The sidebar offers New chat and an honest empty-history state. The header says N
 
 ## Accessibility and next review
 
+The desktop grid row is bounded by the dynamic viewport. The sidebar list and active transcript have separate scroll areas, with the header and composer remaining in view. The transcript also contains the absolutely positioned, visually hidden LatticeLoader status text, including for restored messages. A browser fixture exercises long restored conversations with timing data, a long history list, and an expanded composer. Physical mobile virtual keyboard behavior remains unverified.
+
 Keep visible focus, sensible heading hierarchy, untrusted user text, safe links, a keyboard-scrollable code block, and status announcements that do not repeat every streamed token. Playwright checks theme behavior, drawer keyboard flows, reduced motion, console/page errors, and horizontal reflow at 1920, 1366, 768, 390, and 320px. Manual screen-reader testing, text zoom, and a broader WCAG 2.2 AA audit remain open. Revisit the native appearance select and collapsed-sidebar discoverability only if a replacement improves usability without weakening accessibility.

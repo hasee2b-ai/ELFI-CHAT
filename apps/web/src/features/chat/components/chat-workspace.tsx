@@ -15,10 +15,26 @@ export function ChatWorkspace({
   service,
   models,
   resetVersion,
+  conversationId,
+  restoredMessages,
+  onConversationAccepted,
+  onBusyChange,
+  onGenerationSettled,
+  hasOlder = false,
+  olderLoading = false,
+  onLoadOlder,
 }: {
   service?: ChatService;
   models?: readonly ChatModel[];
   resetVersion: number;
+  conversationId?: string;
+  restoredMessages?: readonly ChatMessage[];
+  onConversationAccepted?: (id: string) => void;
+  onBusyChange?: (busy: boolean) => void;
+  onGenerationSettled?: () => void;
+  hasOlder?: boolean;
+  olderLoading?: boolean;
+  onLoadOlder?: () => void;
 }) {
   const [draft, setDraft] = useState("");
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -43,6 +59,14 @@ export function ChatWorkspace({
   const previousReset = useRef(resetVersion);
 
   useEffect(() => {
+    if (restoredMessages && !pending.current) {
+      setMessages([...restoredMessages]);
+      setGeneration({ status: "idle" });
+      setUsage(undefined);
+    }
+  }, [restoredMessages]);
+
+  useEffect(() => {
     if (previousReset.current === resetVersion) return;
     previousReset.current = resetVersion;
     if (!pending.current) {
@@ -61,6 +85,7 @@ export function ChatWorkspace({
   async function submit() {
     if (!service || pending.current || !draft.trim()) return;
     pending.current = true;
+    onBusyChange?.(true);
     followTranscript.current = true;
     const text = draft;
     const messageId = crypto.randomUUID();
@@ -96,6 +121,8 @@ export function ChatWorkspace({
         (event) => {
           if (event.type === "accepted") {
             accepted = true;
+            if (event.conversationId)
+              onConversationAccepted?.(event.conversationId);
             return;
           }
           if (event.type === "usage") {
@@ -168,6 +195,7 @@ export function ChatWorkspace({
         effectiveModelId
           ? {
               modelId: effectiveModelId,
+              ...(conversationId ? { conversationId } : {}),
               messages: [...history, { role: "user", content: text }],
               signal: abort.signal,
             }
@@ -234,6 +262,8 @@ export function ChatWorkspace({
     } finally {
       pending.current = false;
       activeAbort.current = null;
+      onBusyChange?.(false);
+      if (accepted) onGenerationSettled?.();
     }
   }
 
@@ -267,6 +297,21 @@ export function ChatWorkspace({
               80;
           }}
         >
+          {hasOlder && (
+            <button
+              type="button"
+              className="load-older"
+              disabled={olderLoading}
+              onClick={() => {
+                followTranscript.current = false;
+                onLoadOlder?.();
+              }}
+            >
+              {olderLoading
+                ? "Loading earlier messages…"
+                : "Load earlier messages"}
+            </button>
+          )}
           <MessageTranscript messages={messages} />
         </div>
       ) : (

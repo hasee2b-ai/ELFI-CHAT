@@ -6,9 +6,12 @@ import {
 } from "node:crypto";
 import { createServer } from "node:http";
 import type { IncomingMessage, Server, ServerResponse } from "node:http";
-import type { GenerationEngine } from "../application/generation-engine.js";
+import { GenerationError } from "../application/generation-error.js";
 import type { GenerationLimits } from "../application/validation.js";
-import { handleGenerationStream } from "./sse-transport.js";
+import type { ConversationRepository } from "../../conversations/application/contracts.js";
+import { PersistenceError } from "../../conversations/application/contracts.js";
+import type { PersistentGeneration } from "../../conversations/application/persistent-generation.js";
+import { handlePreparedGenerationStream } from "./sse-transport.js";
 
 const sessionLifetimeMs = 30 * 60_000;
 const authWindowMs = 60_000;
@@ -18,7 +21,10 @@ const maxBodyBytes = 32_000;
 export interface LocalServerOptions {
   readonly accessSecret: string;
   readonly webOrigin: "http://127.0.0.1:3000";
-  readonly engine: GenerationEngine;
+  readonly principalId: string;
+  readonly repository: ConversationRepository;
+  readonly generation: PersistentGeneration;
+  readonly accessReady: () => boolean;
   readonly limits: GenerationLimits;
   readonly publicModel: {
     readonly id: string;
@@ -42,12 +48,24 @@ export function createLocalInferenceServer(
       if (!response.headersSent)
         json(
           response,
-          error instanceof LocalRequestError ? error.status : 500,
+          error instanceof LocalRequestError
+            ? error.status
+            : error instanceof GenerationError
+              ? error.status
+              : error instanceof PersistenceError && error.code === "CONFLICT"
+                ? 400
+                : 503,
           {
             error:
-              error instanceof LocalRequestError
-                ? error.message
-                : "Request failed",
+              error instanceof GenerationError
+                ? {
+                    code: error.code,
+                    message: error.message,
+                    requestId: response.getHeader("X-Request-Id"),
+                  }
+                : error instanceof LocalRequestError
+                  ? error.message
+                  : "Request failed",
           },
         );
       else response.destroy();
@@ -131,23 +149,68 @@ export function createLocalInferenceServer(
       json(response, 401, { error: "Local session required" });
       return;
     }
+    if (!options.accessReady()) {
+      json(response, 503, {
+        error: "Local conversation storage is unavailable",
+      });
+      return;
+    }
     if (request.method === "GET" && path === "/local/models") {
       json(response, 200, { models: [options.publicModel] });
       return;
     }
+    const url = new URL(request.url ?? "/", "http://127.0.0.1");
+    if (request.method === "GET" && path === "/local/conversations") {
+      const limit = parsePageLimit(url.searchParams.get("limit"));
+      const cursor = url.searchParams.get("cursor") ?? undefined;
+      json(
+        response,
+        200,
+        await options.repository.list(options.principalId, limit, cursor),
+      );
+      return;
+    }
+    const detail =
+      /^\/local\/conversations\/([0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})(\/messages)?$/i.exec(
+        path,
+      );
+    if (request.method === "GET" && detail) {
+      const conversationId = detail[1];
+      if (!conversationId)
+        throw new LocalRequestError(400, "Invalid conversation identifier");
+      const limit = parsePageLimit(url.searchParams.get("limit"));
+      const beforeValue = url.searchParams.get("before");
+      if (!detail[2] && beforeValue !== null)
+        throw new LocalRequestError(400, "Invalid page request");
+      const before =
+        beforeValue === null ? undefined : parseBefore(beforeValue);
+      const result = await options.repository.get(
+        options.principalId,
+        conversationId,
+        limit,
+        before,
+      );
+      if (!result) {
+        json(response, 404, { error: "Conversation not found" });
+        return;
+      }
+      json(response, 200, result);
+      return;
+    }
     if (request.method === "POST" && path === "/local/runs") {
       const body = await readJson(request);
-      await handleGenerationStream(
-        options.engine,
+      const prepared = await options.generation.begin(
         body,
-        {
-          principalId: "local-development-owner",
-          idempotencyKey: request.headers["idempotency-key"],
-        },
+        options.principalId,
+        request.headers["idempotency-key"],
+      );
+      await handlePreparedGenerationStream(
+        prepared.session,
         request,
         response,
         options.limits,
         requestId,
+        prepared.persistence,
       );
       return;
     }
@@ -165,6 +228,20 @@ export function createLocalInferenceServer(
     if (!token || token.length > 128) return false;
     return timingSafeEqual(digest(token), sessionHash);
   }
+}
+
+function parsePageLimit(raw: string | null): number {
+  if (raw === null) return 20;
+  if (!/^[1-9][0-9]?$/.test(raw) || Number(raw) > 50)
+    throw new LocalRequestError(400, "Invalid page size");
+  return Number(raw);
+}
+
+function parseBefore(raw: string): number {
+  const value = Number(raw);
+  if (!/^[1-9][0-9]*$/.test(raw) || !Number.isSafeInteger(value))
+    throw new LocalRequestError(400, "Invalid message cursor");
+  return value;
 }
 
 function digest(value: string): Buffer {

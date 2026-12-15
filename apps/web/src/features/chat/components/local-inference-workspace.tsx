@@ -1,22 +1,75 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ChatWorkspace } from "./chat-workspace";
 import {
   loadLocalModels,
+  loadLocalConversation,
   localSessionActive,
   LocalChatService,
   unlockLocalSession,
+  safeStreamFailure,
 } from "../services/local-chat-service";
-import type { ChatModel } from "../types";
+import type { LocalStoredMessage } from "../services/local-chat-service";
+import type { ChatMessage, ChatModel } from "../types";
 
 const service = new LocalChatService();
+
+function toChatMessage(message: LocalStoredMessage): ChatMessage {
+  if (message.role === "user")
+    return {
+      id: message.id,
+      role: "user",
+      content: message.content,
+      status: "completed",
+    };
+  return {
+    id: message.id,
+    role: "assistant",
+    content: message.content,
+    status: message.status,
+    ...(message.errorCode
+      ? {
+          errorReason:
+            message.errorCode === "PROCESS_INTERRUPTED"
+              ? "Previous generation was interrupted."
+              : safeStreamFailure(message.errorCode),
+        }
+      : {}),
+    ...(message.firstTextLatencyMs !== undefined ||
+    message.totalDurationMs !== undefined
+      ? {
+          timing: {
+            ...(message.firstTextLatencyMs === undefined
+              ? {}
+              : { firstTextSeconds: message.firstTextLatencyMs / 1000 }),
+            ...(message.totalDurationMs === undefined
+              ? {}
+              : { totalSeconds: message.totalDurationMs / 1000 }),
+          },
+        }
+      : {}),
+    ...(message.usage ? { usage: message.usage } : {}),
+  };
+}
 
 /** This component is bundled only when the local development flag is set. */
 export function LocalInferenceWorkspace({
   resetVersion,
+  conversationId,
+  busy,
+  onReady,
+  onAccepted,
+  onBusyChange,
+  onGenerationSettled,
 }: {
   resetVersion: number;
+  conversationId?: string;
+  busy: boolean;
+  onReady: () => void;
+  onAccepted: (id: string) => void;
+  onBusyChange: (busy: boolean) => void;
+  onGenerationSettled: () => void;
 }) {
   const [state, setState] = useState<"checking" | "locked" | "ready">(
     "checking",
@@ -24,6 +77,11 @@ export function LocalInferenceWorkspace({
   const [models, setModels] = useState<ChatModel[]>([]);
   const [secret, setSecret] = useState("");
   const [error, setError] = useState("");
+  const [restored, setRestored] = useState<ChatMessage[]>();
+  const [restoreError, setRestoreError] = useState("");
+  const [olderCursor, setOlderCursor] = useState<number>();
+  const [olderLoading, setOlderLoading] = useState(false);
+  const loadedConversation = useRef<string | undefined>(undefined);
 
   useEffect(() => {
     let active = true;
@@ -39,6 +97,7 @@ export function LocalInferenceWorkspace({
         if (active) {
           setModels(available);
           setState(available.length ? "ready" : "locked");
+          if (available.length) onReady();
         }
       } catch {
         if (active) setState("locked");
@@ -47,7 +106,61 @@ export function LocalInferenceWorkspace({
     return () => {
       active = false;
     };
-  }, []);
+  }, [onReady]);
+
+  useEffect(() => {
+    if (state !== "ready") return;
+    if (!conversationId) {
+      loadedConversation.current = undefined;
+      let active = true;
+      queueMicrotask(() => {
+        if (active) {
+          setRestored(undefined);
+          setOlderCursor(undefined);
+        }
+      });
+      return () => {
+        active = false;
+      };
+    }
+    if (busy || loadedConversation.current === conversationId) return;
+    loadedConversation.current = conversationId;
+    let active = true;
+    void loadLocalConversation(conversationId)
+      .then((result) => {
+        if (!active) return;
+        setRestoreError("");
+        setRestored(result.messages.map(toChatMessage));
+        setOlderCursor(result.nextBefore);
+      })
+      .catch(() => {
+        if (active) {
+          loadedConversation.current = undefined;
+          setRestored(undefined);
+          setRestoreError("Conversation could not be restored.");
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [state, conversationId, busy, resetVersion]);
+
+  async function loadEarlier() {
+    if (!conversationId || olderCursor === undefined || olderLoading) return;
+    setOlderLoading(true);
+    try {
+      const page = await loadLocalConversation(conversationId, olderCursor);
+      setRestored((current) => [
+        ...page.messages.map(toChatMessage),
+        ...(current ?? []),
+      ]);
+      setOlderCursor(page.nextBefore);
+    } catch {
+      setRestoreError("Earlier messages could not be loaded.");
+    } finally {
+      setOlderLoading(false);
+    }
+  }
 
   async function unlock(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -61,6 +174,7 @@ export function LocalInferenceWorkspace({
       if (!available.length) throw new Error("No configured model");
       setModels(available);
       setState("ready");
+      onReady();
     } catch {
       setError(
         "Local access is unavailable. Check the local server and access secret.",
@@ -93,7 +207,9 @@ export function LocalInferenceWorkspace({
                   Unlock
                 </button>
               </div>
-              <p>For this device only. Conversations are not saved yet.</p>
+              <p>
+                For this device only. Protected conversations are saved locally.
+              </p>
               {error && <p role="alert">{error}</p>}
             </form>
           )}
@@ -103,7 +219,25 @@ export function LocalInferenceWorkspace({
         resetVersion={resetVersion}
         service={state === "ready" ? service : undefined}
         models={state === "ready" ? models : undefined}
+        conversationId={state === "ready" ? conversationId : undefined}
+        restoredMessages={conversationId ? restored : undefined}
+        onConversationAccepted={(id) => {
+          loadedConversation.current = id;
+          onAccepted(id);
+        }}
+        onBusyChange={onBusyChange}
+        onGenerationSettled={onGenerationSettled}
+        hasOlder={olderCursor !== undefined && Boolean(conversationId)}
+        olderLoading={olderLoading}
+        onLoadOlder={() => {
+          void loadEarlier();
+        }}
       />
+      {conversationId && restoreError && (
+        <p className="chat-error" role="alert">
+          {restoreError}
+        </p>
+      )}
     </div>
   );
 }

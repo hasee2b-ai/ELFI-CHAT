@@ -1,6 +1,6 @@
 # ELFI CHAT engineering instructions
 
-Product name: ELFI CHAT. Technical identifier: `elfi-chat`; packages use `@elfi-chat`. Phase 05 implementation and one international live smoke test have been approved; every further live provider request requires separate approval and Phase 06 remains gated. The repository is a pnpm workspace with `apps/web` and `apps/api`; PostgreSQL is configured in `compose.yaml`. Do not commit or push without authorization.
+Product name: ELFI CHAT. Technical identifier: `elfi-chat`; packages use `@elfi-chat`. Phase 06 Gate B persistence implementation is authorized; every further live provider request requires separate approval. The repository is a pnpm workspace with `apps/web` and `apps/api`; PostgreSQL is configured in `compose.yaml`. Do not commit or push without authorization.
 
 Phase 04 generation code lives under `apps/api/src/modules/generation` and is not registered in production `AppModule`. Keep test providers in test files, the production catalog empty, and the normal frontend's Send action unavailable. The separately configured local catalog may expose only a documented candidate, without claiming account entitlement. Treat local idempotency, quotas, and concurrency as bounded process-local safeguards only. Never expose a generation route without a trusted server-side access boundary and ownership checks.
 
@@ -17,6 +17,8 @@ Phase 02 design work: use semantic CSS tokens from `apps/web/src/app/globals.css
 The assistant generation indicator is a message-local status view. Measure submission, first answer text, and terminal duration with `performance.now()`; never call the waiting interval provider reasoning time. Keep elapsed updates inside the loader DOM, stop them on first text or terminal outcome, and preserve reduced-motion behavior. The React Bits adaptation is covered by `docs/third-party/REACT_BITS_LICENSE.md`.
 
 Keep streamed failure explanations adjacent to the failed assistant message. Map only allowlisted application error codes to safe text; never echo unknown codes or raw provider responses. The intermittent historical failure has no confirmed root cause.
+
+Phase 06 protected local persistence uses the stable server-configured `LOCAL_PRINCIPAL_ID`; never trust a browser owner ID. Keep private conversation routes out of production `AppModule`. Review migration SQL before applying it; run `pnpm test:db` only against a loopback PostgreSQL server, where it creates and drops its own disposable database. The dedicated PostgreSQL advisory-lock session guards startup recovery and local run admission. Keep streaming provider calls outside database transactions. Preserve the distinction between durable terminal results and uncheckpointed streamed text that a crash can lose. Phase 07 must replace the local session with real authenticated identity before public private-conversation access.
 
 Use Node.js 24 LTS and pnpm 12.29.0. Run `pnpm install --frozen-lockfile`, `pnpm format:check`, `pnpm lint`, `pnpm typecheck`, `pnpm test`, `pnpm db:validate`, `pnpm db:generate`, and `pnpm build` before declaring Phase 01 complete. Use `pnpm dev` for both apps after local `.env` files and PostgreSQL are prepared. Keep one root lockfile and exact package versions; review registry peers before updating.
 

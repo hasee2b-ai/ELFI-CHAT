@@ -3,7 +3,7 @@ export type MessageStatus =
 
 /** Browser-local monotonic durations; not provider-reported reasoning time. */
 export interface GenerationTiming {
-  readonly startedAt: number;
+  readonly startedAt?: number;
   readonly firstTextSeconds?: number;
   readonly totalSeconds?: number;
 }
@@ -17,6 +17,11 @@ export type ChatMessage =
       status: MessageStatus;
       timing?: GenerationTiming;
       errorReason?: string;
+      usage?: {
+        inputTokens?: number;
+        outputTokens?: number;
+        totalTokens?: number;
+      };
     };
 
 export type GenerationState =
@@ -26,7 +31,12 @@ export type GenerationState =
   | { status: "failed"; messageId: string; reason: string };
 
 export type ChatEvent =
-  | { type: "accepted" }
+  | {
+      type: "accepted";
+      conversationId?: string;
+      userMessageId?: string;
+      assistantMessageId?: string;
+    }
   | { type: "delta"; messageId: string; content: string }
   | {
       type: "usage";
@@ -48,6 +58,7 @@ export interface ChatService {
 
 export interface ChatSubmitOptions {
   readonly modelId: string;
+  readonly conversationId?: string;
   readonly messages: readonly {
     readonly role: "user" | "assistant";
     readonly content: string;

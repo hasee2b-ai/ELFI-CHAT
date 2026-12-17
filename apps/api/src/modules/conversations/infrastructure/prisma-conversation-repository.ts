@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "../../../generated/prisma/index.js";
+import type { Prisma } from "../../../generated/prisma/index.js";
+import { GenerationError } from "../../generation/application/generation-error.js";
 import { PersistenceError } from "../application/contracts.js";
 import type {
   AcceptedRun,
@@ -59,10 +61,19 @@ function decodeCursor(value: string): { date: Date; id: string } | null {
 export class PrismaConversationRepository implements ConversationRepository {
   private readonly client: PrismaClient;
 
-  constructor(databaseUrl: string) {
-    this.client = new PrismaClient({
-      adapter: new PrismaPg({ connectionString: databaseUrl, max: 5 }),
-    });
+  constructor(
+    database: string | PrismaClient,
+    private readonly fence?: (
+      tx: Prisma.TransactionClient,
+      acceptingOwner?: string,
+    ) => Promise<void>,
+  ) {
+    this.client =
+      typeof database === "string"
+        ? new PrismaClient({
+            adapter: new PrismaPg({ connectionString: database, max: 5 }),
+          })
+        : database;
   }
 
   async ensureLocalPrincipal(ownerId: string): Promise<void> {
@@ -268,6 +279,7 @@ export class PrismaConversationRepository implements ConversationRepository {
     try {
       return await this.client.$transaction(
         async (tx) => {
+          await this.fence?.(tx, input.ownerId);
           const conversationId = input.conversationId ?? randomUUID();
           let firstSequence: number;
           if (input.conversationId) {
@@ -328,9 +340,10 @@ export class PrismaConversationRepository implements ConversationRepository {
           });
           return { conversationId, userMessageId, assistantMessageId };
         },
-        { isolationLevel: "Serializable" },
+        { isolationLevel: this.fence ? "ReadCommitted" : "Serializable" },
       );
     } catch (error: unknown) {
+      if (error instanceof GenerationError) throw error;
       if (
         error instanceof Error &&
         "code" in error &&
@@ -345,15 +358,19 @@ export class PrismaConversationRepository implements ConversationRepository {
   }
 
   async markRunning(runId: string): Promise<void> {
-    const result = await this.client.generationRun.updateMany({
-      where: { id: runId, status: "PENDING" },
-      data: { status: "RUNNING", startedAt: new Date() },
+    const result = await this.client.$transaction(async (tx) => {
+      await this.fence?.(tx);
+      return tx.generationRun.updateMany({
+        where: { id: runId, status: "PENDING" },
+        data: { status: "RUNNING", startedAt: new Date() },
+      });
     });
     if (result.count !== 1) throw new Error("RUN_NOT_PENDING");
   }
 
   async finish(record: TerminalRecord): Promise<boolean> {
     return this.client.$transaction(async (tx) => {
+      await this.fence?.(tx);
       const run = await tx.generationRun.findUnique({
         where: { id: record.runId },
         select: { assistantMessageId: true, conversationId: true },

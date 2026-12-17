@@ -1,5 +1,7 @@
 # ELFI CHAT architecture
 
+Phase 07 uses the account authority and authenticated execution realm described in [ADR 0008](adr/0008-authenticated-accounts.md). The historical protected-local architecture below remains a separate composition.
+
 The protected local catalog describes allowed reasoning values and a default in provider-independent types. The generation engine resolves the effective value before admission. The persistence coordinator includes it in the durable intent fingerprint and writes it in the acceptance transaction. Only the SenseNova adapter translates the application value into provider fields. The international model has configurable reasoning under the owner-supplied contract. Other catalog entries can omit the capability.
 
 The generation application owns the typed assistant behavior in `assistant-behavior.ts`. The engine prepends one `system` message at provider dispatch for every reasoning setting. The policy defaults to English and honors explicit requests for another language. The existing selection and order of owned history are preserved, including prior non-English responses. The instruction counts toward message and UTF-8 input limits, stays outside saved history, and does not change the client-intent fingerprint. Fixture tests verify the outgoing instruction. Language compliance is determined by the model and has not been live-verified for this policy.

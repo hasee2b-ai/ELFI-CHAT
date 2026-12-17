@@ -1,5 +1,7 @@
 # ELFI CHAT testing strategy and quality gates
 
+Run `pnpm test:e2e:auth` for the same-origin account browser suite and `node apps/api/scripts/test-db.mjs --upgrade` for a disposable database seeded at the Phase 06 baseline. The existing suites retain their separate fixtures. No automated test uses the paid provider.
+
 Reasoning checks cover exact serialized payloads for all five choices, capability validation and defaults, reasoning-sensitive durable idempotency, and restored metadata. PostgreSQL tests exercise the additive migration on a prior schema containing a run. Protected browser fixtures exercise keyboard operation, dismissal, mobile and light/dark presentation, and changing the selection during streaming. The owner confirmed successful manual live use of all five options on the configured international account. Automated fixtures make no paid requests.
 
 The reasoning checkpoint passed 114 application tests, 20 tests in the isolated PostgreSQL suite, and 14 tests in each browser suite. Ten database-only tests were skipped by the application command and passed in the PostgreSQL suite. The other ten PostgreSQL-suite tests overlap with the application run, giving 152 distinct passing tests. The additive developer migration preserved existing conversation, message, and run contents. Local startup and saved history reads passed, invalid effort returned 400, unsupported model returned 422, and the normal API returned 404 for conversation and generation routes.

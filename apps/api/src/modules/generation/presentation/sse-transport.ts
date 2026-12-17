@@ -69,6 +69,7 @@ export async function handlePreparedGenerationStream(
   limits: GenerationLimits,
   requestId: string,
   hooks?: StreamPersistenceHooks,
+  privateResponse = false,
 ): Promise<void> {
   const onDisconnect = () => {
     if (!response.writableEnded) session.cancel();
@@ -78,7 +79,9 @@ export async function handlePreparedGenerationStream(
   try {
     response.writeHead(200, {
       "Content-Type": "text/event-stream; charset=utf-8",
-      "Cache-Control": "no-cache, no-transform",
+      "Cache-Control": privateResponse
+        ? "no-store, no-transform"
+        : "no-cache, no-transform",
       Connection: "keep-alive",
       "X-Accel-Buffering": "no",
     });

@@ -7,8 +7,10 @@ import { loadLocalConversations } from "../features/chat/services/local-chat-ser
 import type { LocalConversationSummary } from "../features/chat/services/local-chat-service";
 import { AppearanceControl } from "./appearance-control";
 import type { Theme } from "./appearance-control";
+import { authenticatedFetch } from "../features/auth/client";
+import { AccountMenu } from "../features/auth/account-menu";
 
-function Brand({ compact = false }: { compact?: boolean }) {
+export function Brand({ compact = false }: { compact?: boolean }) {
   return (
     <span className="brand" aria-label="ELFI CHAT">
       <svg className="brand-mark" viewBox="0 0 32 32" aria-hidden="true">
@@ -24,8 +26,18 @@ function Brand({ compact = false }: { compact?: boolean }) {
   );
 }
 
-export function WorkspaceShell() {
-  const localEnabled = process.env.NEXT_PUBLIC_ELFI_LOCAL_INFERENCE === "true";
+export function WorkspaceShell({
+  authenticated = false,
+  accountEmail,
+  onLogout,
+}: {
+  authenticated?: boolean;
+  accountEmail?: string;
+  onLogout?: () => void;
+} = {}) {
+  const localEnabled =
+    authenticated || process.env.NEXT_PUBLIC_ELFI_LOCAL_INFERENCE === "true";
+  const historyFetch = authenticated ? authenticatedFetch : undefined;
   const [theme, setTheme] = useState<Theme>("system");
   const [navigationOpen, setNavigationOpen] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
@@ -50,19 +62,19 @@ export function WorkspaceShell() {
   const refreshHistory = useCallback(async () => {
     setHistoryState("loading");
     try {
-      const page = await loadLocalConversations();
+      const page = await loadLocalConversations(undefined, historyFetch);
       setConversations(page.items);
       setHistoryCursor(page.nextCursor);
       setHistoryState("ready");
     } catch {
       setHistoryState("error");
     }
-  }, []);
+  }, [historyFetch]);
   async function loadMoreHistory() {
     if (!historyCursor || historyState === "loading") return;
     setHistoryState("loading");
     try {
-      const page = await loadLocalConversations(historyCursor);
+      const page = await loadLocalConversations(historyCursor, historyFetch);
       setConversations((current) => [...current, ...page.items]);
       setHistoryCursor(page.nextCursor);
       setHistoryState("ready");
@@ -347,10 +359,16 @@ export function WorkspaceShell() {
                 ?.title ?? "New conversation"}
             </span>
           </div>
-          <AppearanceControl theme={theme} onChange={chooseTheme} />
+          <div className="auth-topbar-actions">
+            <AppearanceControl theme={theme} onChange={chooseTheme} />
+            {authenticated && accountEmail && onLogout && (
+              <AccountMenu email={accountEmail} onLogout={onLogout} />
+            )}
+          </div>
         </header>
         {localEnabled ? (
           <LocalInferenceWorkspace
+            authenticated={authenticated}
             resetVersion={resetVersion}
             conversationId={selectedConversationId}
             busy={generationBusy}

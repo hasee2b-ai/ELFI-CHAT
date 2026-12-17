@@ -1,5 +1,7 @@
 # ELFI CHAT controlled roadmap
 
+The product owner accepted Phase 07 authentication, the account interface, and live authenticated chat in the restricted loopback pilot. Phase 08 requires separate authorization. The sequence below remains authoritative.
+
 The product owner approved this implementation order. Do not reorder phases without explicit approval. Each phase starts only after separate authorization and must pass its stated quality gates.
 
 ## 00 — Planning and architecture (completed)
@@ -44,13 +46,25 @@ The initial migration was applied first to an isolated database and then to the 
 
 The separately authorized Phase 05 completion checkpoint implements the reasoning wire mapping and UI after Phase 06. The product owner confirmed successful manual testing of all five options on the configured international account. See [provider evidence](SENSENOVA_EVIDENCE.md).
 
-## 07 — Authentication and authorization
+## 07 — Authentication and authorization (owner accepted)
 
-Select an identity approach, secure sessions and CSRF, owner-scoped queries, and IDOR tests before multi-user access. Requires separate authorization and unresolved product decisions.
+PostgreSQL-backed opaque sessions, Argon2id credentials, same-origin CSRF protections, owner-scoped conversations and generation, and a restricted authenticated inference pilot. Owner-reported live acceptance is separate from deterministic automated coverage. Public registration and production inference remain disabled by default. See the [operational limits](PHASE07_OPERATIONS.md).
 
 ## 08 — Advanced chat features
 
-Edit/regenerate, search/navigation refinement, image input after separate security and provider review, Markdown interactions, model catalog, capability-driven controls, and robust stream recovery. Requires separate authorization.
+Approved backlog for separate reviewed implementation checkpoints:
+
+- Full assistant-response copy button.
+- Conversation pinning and unpinning.
+- Conversation deletion with confirmation.
+- Conversation renaming and search.
+- Floating scroll-to-bottom control.
+- Intelligent transcript auto-scrolling.
+- Prompt editing and response regeneration.
+- SenseNova image input with secure attachment handling.
+- Image previews, drag-and-drop, and clipboard paste.
+
+Previously listed Markdown, model catalog, capability-driven controls, stream recovery, and tool integrations remain subject to separate review and authorization.
 
 ## 09 — Security and scalability
 

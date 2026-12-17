@@ -1,0 +1,130 @@
+import { describe, expect, it, vi } from "vitest";
+import { Authentication } from "./authentication.js";
+import {
+  AuthThrottle,
+  checkNewPassword,
+  credentials,
+  passwordInput,
+} from "./policy.js";
+import { readSessionCookie, sessionCookie } from "../presentation/auth-http.js";
+import { PasswordHasher } from "../infrastructure/password-hasher.js";
+import { configuredExecution } from "../infrastructure/auth-config.js";
+import { compromisedPasswordDigests } from "./compromised-passwords.js";
+
+describe("authentication policies", () => {
+  it("validates normalized Unicode passwords and rejected common passwords", () => {
+    expect(passwordInput("e\u0301".repeat(15))).toBe("é".repeat(15));
+    expect(() => passwordInput("🟠".repeat(14))).toThrow();
+    expect(() =>
+      checkNewPassword("correcthorsebatterystaple", "test@example.com"),
+    ).toThrow();
+    expect(compromisedPasswordDigests.size).toBe(329);
+    expect(
+      credentials({ email: " Alice+chat@Example.com ", password: "fixture" })
+        .email,
+    ).toBe("alice+chat@example.com");
+    expect(() =>
+      credentials({
+        email: "alice@example.com",
+        password: "fixture",
+        principalId: "other",
+      }),
+    ).toThrow();
+  });
+
+  it("fails closed when authenticated execution lacks its explicit switch or positive ceiling", () => {
+    const fixture = {
+      SENSENOVA_API_KEY: "fixture-only-key",
+      SENSENOVA_REGION: "international",
+      SENSENOVA_MODEL: "sensenova-6.8-flash-lite",
+    };
+    expect(configuredExecution(fixture)).toBeUndefined();
+    expect(
+      configuredExecution({ ...fixture, ELFI_AUTH_PAID_INFERENCE: "true" }),
+    ).toBeUndefined();
+    expect(
+      configuredExecution({
+        ...fixture,
+        ELFI_AUTH_PAID_INFERENCE: "true",
+        ELFI_AUTH_DAILY_CEILING: "-1",
+      }),
+    ).toBeUndefined();
+  });
+
+  it("does not authenticate, renew, or acknowledge logout when session storage fails", async () => {
+    const fail = async () => {
+      throw new Error("fixture database unavailable");
+    };
+    const notify = vi.fn();
+    const hasher = new PasswordHasher();
+    const auth = new Authentication(
+      {
+        register: fail,
+        findAccount: fail,
+        issue: fail,
+        resolve: fail,
+        renew: fail,
+        revoke: fail,
+      },
+      hasher,
+      "unused fixture hash",
+      notify,
+    );
+    await expect(auth.require("fixture token")).rejects.toThrow(
+      "fixture database unavailable",
+    );
+    await expect(auth.renew("fixture token")).rejects.toThrow(
+      "fixture database unavailable",
+    );
+    await expect(auth.logout("fixture token")).rejects.toThrow(
+      "fixture database unavailable",
+    );
+    expect(notify).not.toHaveBeenCalled();
+  });
+
+  it("uses Argon2id with unique salts and caps expensive concurrent work", async () => {
+    const hasher = new PasswordHasher();
+    const pending = [
+      hasher.hash("an isolated fixture phrase"),
+      hasher.hash("an isolated fixture phrase"),
+    ];
+    await expect(
+      hasher.hash("an isolated fixture phrase"),
+    ).rejects.toMatchObject({ status: 503 });
+    const [first, second] = await Promise.all(pending);
+    expect(first).toMatch(
+      /^\$argon2id\$v=19\$m=19456,t=2,p=1\$[^$]{22}\$[^$]{43}$/,
+    );
+    expect(first).not.toBe(second);
+    if (!first) throw new Error("Fixture hash missing");
+    await expect(
+      hasher.verify(first, "an isolated fixture phrase"),
+    ).resolves.toBe(true);
+  });
+
+  it("bounds throttle storage and resumes after the bucket expires", () => {
+    let time = 0;
+    const throttle = new AuthThrottle(() => time, 1);
+    throttle.take("one", 1, 1000);
+    expect(() => throttle.take("one", 1, 1000)).toThrow(
+      expect.objectContaining({ status: 429, retryAfter: 1 }),
+    );
+    expect(() => throttle.take("two", 1, 1000)).toThrow(
+      expect.objectContaining({ status: 503 }),
+    );
+    time = 1001;
+    expect(() => throttle.take("two", 1, 1000)).not.toThrow();
+  });
+
+  it("requires a canonical single cookie and emits secure production attributes", () => {
+    const token = Buffer.alloc(32, 1).toString("base64url");
+    const pair = "__Host-elfi_session=" + token;
+    expect(readSessionCookie(pair, true)).toBe(token);
+    expect(() => readSessionCookie(pair + "; " + pair, true)).toThrow();
+    const cookie = sessionCookie(true, token, new Date(Date.now() + 60_000));
+    expect(cookie).toMatch(
+      /^__Host-elfi_session=.*; Path=\/; HttpOnly; SameSite=Lax; Max-Age=\d+; Secure$/,
+    );
+    expect(cookie).not.toContain("Domain");
+  });
+});

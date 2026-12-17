@@ -6,6 +6,8 @@ import {
   HttpStatus,
 } from "@nestjs/common";
 import type { Request, Response } from "express";
+import { AuthError } from "../modules/auth/application/policy.js";
+import { GenerationError } from "../modules/generation/application/generation-error.js";
 
 @Catch()
 export class ErrorFilter implements ExceptionFilter {
@@ -14,6 +16,39 @@ export class ErrorFilter implements ExceptionFilter {
     const request = host
       .switchToHttp()
       .getRequest<Request & { requestId?: string }>();
+    if (response.headersSent) {
+      response.destroy();
+      return;
+    }
+    if (
+      exception instanceof AuthError ||
+      exception instanceof GenerationError
+    ) {
+      const retryAfter =
+        exception instanceof AuthError
+          ? exception.retryAfter
+          : exception.retryAfterSeconds;
+      if (retryAfter !== undefined)
+        response.setHeader("Retry-After", retryAfter);
+      response.status(exception.status).json({
+        error: {
+          code: exception.code,
+          message: exception.message,
+          requestId: request.requestId ?? "unknown",
+        },
+      });
+      return;
+    }
+    if (request.originalUrl.startsWith("/v1/") && getStatus(exception) >= 500) {
+      response.status(503).json({
+        error: {
+          code: "SERVICE_UNAVAILABLE",
+          message: "Service temporarily unavailable",
+          requestId: request.requestId ?? "unknown",
+        },
+      });
+      return;
+    }
     const status = getStatus(exception);
     const code =
       status === 503

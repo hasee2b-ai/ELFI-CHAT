@@ -13,13 +13,14 @@ export class PrincipalLease {
     databaseUrl: string,
     ownerId: string,
     private readonly onLost: () => void,
+    namespace = "elfi-local-principal",
   ) {
     this.client = new Client({
       connectionString: databaseUrl,
       connectionTimeoutMillis: 2_000,
     });
     const bytes = createHash("sha256")
-      .update(`elfi-local-principal:${ownerId}`)
+      .update(`${namespace}:${ownerId}`)
       .digest();
     this.key = [bytes.readInt32BE(0), bytes.readInt32BE(4)];
     this.client.on("error", () => this.lose());

@@ -134,6 +134,7 @@ export class PersistentGeneration {
       });
     } catch (error: unknown) {
       session.cancel();
+      if (error instanceof GenerationError) throw error;
       if (error instanceof PersistenceError && error.code === "NOT_FOUND")
         throw new GenerationError("CONVERSATION_NOT_FOUND");
       if (error instanceof PersistenceError && error.code === "CONFLICT") {

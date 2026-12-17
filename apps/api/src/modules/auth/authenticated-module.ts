@@ -1,0 +1,102 @@
+import { randomBytes } from "node:crypto";
+import { Module } from "@nestjs/common";
+import type { DynamicModule } from "@nestjs/common";
+import { PrismaPg } from "@prisma/adapter-pg";
+import { PrismaClient } from "../../generated/prisma/index.js";
+import type { Environment } from "../../config/environment.js";
+import { PrismaConversationRepository } from "../conversations/infrastructure/prisma-conversation-repository.js";
+import type {
+  AIProvider,
+  ModelCatalog,
+  PublicModel,
+} from "../generation/application/contracts.js";
+import { Authentication } from "./application/authentication.js";
+import { authSettings } from "./infrastructure/auth-config.js";
+import { AuthenticatedGeneration } from "./infrastructure/authenticated-generation.js";
+import { PasswordHasher } from "./infrastructure/password-hasher.js";
+import { PrismaAuthRepository } from "./infrastructure/prisma-auth-repository.js";
+import {
+  AuthenticatedController,
+  authenticatedServices,
+} from "./presentation/authenticated-controller.js";
+import type { AuthenticatedServices } from "./presentation/authenticated-controller.js";
+
+export interface ExecutionSettings {
+  provider: AIProvider;
+  catalog: ModelCatalog;
+  publicModel: PublicModel;
+  dailyLimit: number;
+  allowedPrincipalId?: string;
+}
+
+@Module({})
+export class AuthenticatedModule {
+  static async configure(
+    environment: Environment,
+    values: NodeJS.ProcessEnv,
+    execution?: ExecutionSettings,
+    blockedPasswords?: ReadonlySet<string>,
+  ): Promise<DynamicModule> {
+    const { secure, registration } = authSettings(environment, values);
+    const client = new PrismaClient({
+      adapter: new PrismaPg({
+        connectionString: environment.databaseUrl,
+        max: 5,
+        connectionTimeoutMillis: 2_000,
+      }),
+    });
+    const sessions = new PrismaAuthRepository(client);
+    const executor =
+      execution &&
+      new AuthenticatedGeneration(
+        client,
+        environment.databaseUrl,
+        execution.provider,
+        execution.catalog,
+        execution.dailyLimit,
+        execution.allowedPrincipalId,
+      );
+    const hasher = new PasswordHasher();
+    let dummyHash: string;
+    try {
+      await client.$connect();
+      dummyHash = await hasher.hash(randomBytes(32).toString("base64url"));
+      await executor?.start();
+    } catch {
+      await executor?.close();
+      await client.$disconnect();
+      throw new Error("Authenticated services could not start safely.");
+    }
+    const cleanup = setInterval(() => {
+      void sessions.cleanup().catch(() => {
+        process.stderr.write("Authentication session cleanup unavailable.\n");
+      });
+    }, 60_000);
+    cleanup.unref();
+    const services: AuthenticatedServices = {
+      auth: new Authentication(
+        sessions,
+        hasher,
+        dummyHash,
+        (ids) => executor?.revokeSessions(ids),
+        blockedPasswords,
+      ),
+      client,
+      conversations: new PrismaConversationRepository(client),
+      secure,
+      registration,
+      executor,
+      model: execution?.publicModel,
+      async onApplicationShutdown() {
+        clearInterval(cleanup);
+        await executor?.close();
+        await client.$disconnect();
+      },
+    };
+    return {
+      module: AuthenticatedModule,
+      controllers: [AuthenticatedController],
+      providers: [{ provide: authenticatedServices, useValue: services }],
+    };
+  }
+}

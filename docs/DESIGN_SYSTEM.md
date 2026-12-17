@@ -1,5 +1,7 @@
 # ELFI CHAT design system
 
+Account forms reuse the geometric mark, theme toggle, warm neutral surfaces, copper focus accent and editorial typography. Private conversations retain the existing workspace shell.
+
 ## Identity and typography
 
 The four-stroke geometric E mark accompanies the ELFI CHAT wordmark and appears as an SVG favicon. It is decorative beside named text. The interface uses a system sans stack for body and controls, Georgia for the restrained empty-state heading, and Consolas or a platform monospace for code. No runtime font service is required. Keep the warm-neutral canvas, ink text, muted copper accent, precise dividers, and minimal elevation; do not use gradients, glass, glow, or decorative cards.

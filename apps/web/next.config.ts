@@ -2,8 +2,24 @@ import type { NextConfig } from "next";
 
 const config: NextConfig = {
   poweredByHeader: false,
+  async rewrites() {
+    if (process.env.ELFI_AUTH_WEB !== "true") return [];
+    const port = process.env.ELFI_AUTH_API_PORT ?? "4000";
+    if (!/^[1-9]\d{0,4}$/.test(port) || Number(port) > 65535)
+      throw new Error("ELFI_AUTH_API_PORT must be a valid loopback port");
+    return [
+      {
+        source: "/v1/:path*",
+        destination: `http://127.0.0.1:${port}/v1/:path*`,
+      },
+    ];
+  },
   async headers() {
     return [
+      {
+        source: "/app/:path*",
+        headers: [{ key: "Cache-Control", value: "private, no-store" }],
+      },
       {
         source: "/:path*",
         headers: [

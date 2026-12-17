@@ -12,8 +12,10 @@ import {
 } from "../services/local-chat-service";
 import type { LocalStoredMessage } from "../services/local-chat-service";
 import type { ChatMessage, ChatModel } from "../types";
+import { authenticatedFetch } from "../../auth/client";
 
 const service = new LocalChatService();
+const authenticatedService = new LocalChatService(authenticatedFetch, true);
 
 function toChatMessage(message: LocalStoredMessage): ChatMessage {
   if (message.role === "user")
@@ -58,6 +60,7 @@ function toChatMessage(message: LocalStoredMessage): ChatMessage {
 
 /** This component is bundled only when the local development flag is set. */
 export function LocalInferenceWorkspace({
+  authenticated = false,
   resetVersion,
   conversationId,
   busy,
@@ -66,6 +69,7 @@ export function LocalInferenceWorkspace({
   onBusyChange,
   onGenerationSettled,
 }: {
+  authenticated?: boolean;
   resetVersion: number;
   conversationId?: string;
   busy: boolean;
@@ -85,22 +89,23 @@ export function LocalInferenceWorkspace({
   const [olderCursor, setOlderCursor] = useState<number>();
   const [olderLoading, setOlderLoading] = useState(false);
   const loadedConversation = useRef<string | undefined>(undefined);
+  const fetcher = authenticated ? authenticatedFetch : undefined;
 
   useEffect(() => {
     let active = true;
     void (async () => {
-      const session = await localSessionActive();
+      const session = authenticated || (await localSessionActive());
       if (!active) return;
       if (!session) {
         setState("locked");
         return;
       }
       try {
-        const available = await loadLocalModels();
+        const available = await loadLocalModels(fetcher);
         if (active) {
           setModels(available);
-          setState(available.length ? "ready" : "locked");
-          if (available.length) onReady();
+          setState(authenticated || available.length ? "ready" : "locked");
+          if (authenticated || available.length) onReady();
         }
       } catch {
         if (active) setState("locked");
@@ -109,7 +114,7 @@ export function LocalInferenceWorkspace({
     return () => {
       active = false;
     };
-  }, [onReady]);
+  }, [authenticated, fetcher, onReady]);
 
   useEffect(() => {
     if (state !== "ready") return;
@@ -129,7 +134,7 @@ export function LocalInferenceWorkspace({
     if (busy || loadedConversation.current === conversationId) return;
     loadedConversation.current = conversationId;
     let active = true;
-    void loadLocalConversation(conversationId)
+    void loadLocalConversation(conversationId, undefined, fetcher)
       .then((result) => {
         if (!active) return;
         setRestoreError("");
@@ -146,13 +151,17 @@ export function LocalInferenceWorkspace({
     return () => {
       active = false;
     };
-  }, [state, conversationId, busy, resetVersion]);
+  }, [state, conversationId, busy, resetVersion, fetcher]);
 
   async function loadEarlier() {
     if (!conversationId || olderCursor === undefined || olderLoading) return;
     setOlderLoading(true);
     try {
-      const page = await loadLocalConversation(conversationId, olderCursor);
+      const page = await loadLocalConversation(
+        conversationId,
+        olderCursor,
+        fetcher,
+      );
       setRestored((current) => [
         ...page.messages.map(toChatMessage),
         ...(current ?? []),
@@ -190,7 +199,13 @@ export function LocalInferenceWorkspace({
       {state !== "ready" && (
         <div className="local-access-panel">
           {state === "checking" ? (
-            <p role="status">Checking protected local access…</p>
+            <p role="status">
+              {authenticated
+                ? "Loading your workspace…"
+                : "Checking protected local access…"}
+            </p>
+          ) : authenticated ? (
+            <p role="alert">Workspace access is temporarily unavailable.</p>
           ) : (
             <form
               onSubmit={(event) => {
@@ -220,7 +235,13 @@ export function LocalInferenceWorkspace({
       )}
       <ChatWorkspace
         resetVersion={resetVersion}
-        service={state === "ready" ? service : undefined}
+        service={
+          state === "ready" && (!authenticated || models.length)
+            ? authenticated
+              ? authenticatedService
+              : service
+            : undefined
+        }
         models={state === "ready" ? models : undefined}
         conversationId={state === "ready" ? conversationId : undefined}
         restoredMessages={conversationId ? restored : undefined}

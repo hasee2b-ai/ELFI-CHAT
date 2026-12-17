@@ -2,7 +2,7 @@ import { defineConfig, devices } from "@playwright/test";
 
 export default defineConfig({
   testDir: "./apps/web/e2e",
-  testIgnore: "local-inference.spec.ts",
+  testIgnore: ["local-inference.spec.ts", "authentication.spec.ts"],
   use: {
     ...devices["Desktop Chrome"],
     channel: "msedge",
@@ -14,6 +14,6 @@ export default defineConfig({
     url: "http://localhost:3002",
     reuseExistingServer: false,
     timeout: 60_000,
-    env: { NEXT_PUBLIC_ELFI_LOCAL_INFERENCE: "false" },
+    env: { NEXT_PUBLIC_ELFI_LOCAL_INFERENCE: "false", ELFI_AUTH_WEB: "false" },
   },
 });

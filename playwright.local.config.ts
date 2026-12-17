@@ -19,6 +19,7 @@ export default defineConfig({
     env: {
       NEXT_PUBLIC_ELFI_LOCAL_INFERENCE: "true",
       NEXT_PUBLIC_ELFI_FIXTURE: "true",
+      ELFI_AUTH_WEB: "false",
     },
   },
 });

@@ -1,5 +1,7 @@
 # ELFI CHAT product requirements
 
+Phase 07 provides registration, login, logout and an authenticated workspace. Email remains unverified. Registration and paid generation default to disabled. Any paid pilot requires approved accounts and a server-owned daily ceiling.
+
 The Phase 05 completion checkpoint adds genuine reasoning selection for the protected international SenseNova model using the owner-supplied wire contract. The five options are Instant, Low, Medium, High, and Max, with High as the default. The owner confirmed successful manual live use of all five options on the configured international account.
 
 ## Phase 06 delivery boundary

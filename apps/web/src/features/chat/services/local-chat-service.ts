@@ -271,6 +271,7 @@ function parseThinkingCapability(value: unknown): ThinkingCapability {
 export class LocalChatService implements ChatService {
   constructor(
     private readonly fetcher: typeof fetch = globalThis.fetch.bind(globalThis),
+    private readonly accountMode = false,
   ) {}
 
   async submit(
@@ -310,13 +311,17 @@ export class LocalChatService implements ChatService {
       if (options.signal.aborted)
         throw new LocalChatFailure("Request stopped.");
       throw new LocalChatFailure(
-        "Could not reach the local inference service.",
+        this.accountMode
+          ? "Could not reach the generation service."
+          : "Could not reach the local inference service.",
       );
     }
     if (!response.ok || !response.body) {
       if (response.status === 401)
         throw new LocalChatFailure(
-          "Local session expired. Refresh to unlock again.",
+          this.accountMode
+            ? "Your session expired. Sign in to continue."
+            : "Local session expired. Refresh to unlock again.",
         );
       if (response.status === 429) {
         const payload: unknown = await response.json().catch(() => undefined);
@@ -326,14 +331,17 @@ export class LocalChatService implements ChatService {
             : undefined;
         if (code === "CONCURRENCY_LIMIT")
           throw new LocalChatFailure(
-            "A local response is already running. Try again when it finishes.",
+            this.accountMode
+              ? "Generation is busy. Try again when the current response finishes."
+              : "A local response is already running. Try again when it finishes.",
           );
         if (code === "QUOTA_EXCEEDED") {
           const retryAfter = response.headers.get("Retry-After");
+          const scope = this.accountMode ? "Request" : "Local request";
           if (
             retryAfter &&
-            /^[1-9]\d{0,3}$/.test(retryAfter) &&
-            Number(retryAfter) <= 3600
+            /^[1-9]\d{0,4}$/.test(retryAfter) &&
+            Number(retryAfter) <= (this.accountMode ? 86_400 : 3600)
           ) {
             const seconds = Number(retryAfter);
             const minutes = Math.floor(seconds / 60);
@@ -345,11 +353,11 @@ export class LocalChatService implements ChatService {
               .filter(Boolean)
               .join(" ");
             throw new LocalChatFailure(
-              `Local request allowance used. Try again in ${wait}.`,
+              `${scope} allowance used. Try again in ${wait}.`,
             );
           }
           throw new LocalChatFailure(
-            "Local request allowance used. Try again later.",
+            `${scope} allowance used. Try again later.`,
           );
         }
         throw new LocalChatFailure(

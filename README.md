@@ -1,5 +1,7 @@
 # ELFI CHAT
 
+The opt-in Phase 07 account workspace uses a PostgreSQL-backed NestJS session. Follow the [Windows startup and manual acceptance guide](docs/PHASE07_OPERATIONS.md).
+
 ELFI CHAT is an AI conversation workspace under phased development. The normal Next.js app has a responsive chat layout, an editable multiline composer, and safe Markdown and code presentation. Public AI generation is unavailable: Send is disabled, drafts remain editable, and the normal app shows no fabricated conversation or response. The NestJS API currently provides liveness and PostgreSQL-backed readiness only.
 
 Phase 03 is approved and includes the centered empty conversation composition, separate scrollable active transcript, bottom composer, and right-aligned send action. Phase 04 adds a provider-independent backend engine and SSE writer behind an unmounted access boundary. The running production API still exposes only health endpoints.

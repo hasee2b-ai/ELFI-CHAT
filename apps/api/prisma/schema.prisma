@@ -9,6 +9,7 @@ datasource db {
 
 enum PrincipalKind {
   LOCAL_DEVELOPMENT
+  AUTHENTICATED_USER
 }
 
 enum MessageRole {
@@ -41,6 +42,45 @@ model Principal {
   createdAt     DateTime        @default(now()) @db.Timestamptz(3)
   conversations Conversation[]
   runs          GenerationRun[]
+  account       UserAccount?
+
+  @@unique([id, kind])
+}
+
+model UserAccount {
+  id                String        @id @db.Uuid
+  principalId       String        @unique @db.Uuid
+  principalKind     PrincipalKind @default(AUTHENTICATED_USER)
+  emailNormalized   String        @unique @db.VarChar(254)
+  passwordHash      String        @db.Text
+  createdAt         DateTime      @default(now()) @db.Timestamptz(3)
+  disabledAt        DateTime?     @db.Timestamptz(3)
+  generationEnabled Boolean       @default(false)
+  principal         Principal     @relation(fields: [principalId, principalKind], references: [id, kind], onDelete: Restrict, onUpdate: Restrict)
+  sessions          AuthSession[]
+
+  @@unique([principalId, principalKind])
+}
+
+model AuthSession {
+  id                String      @id @db.Uuid
+  userId            String      @db.Uuid
+  tokenHash         Bytes       @unique
+  createdAt         DateTime    @default(now()) @db.Timestamptz(3)
+  idleExpiresAt     DateTime    @db.Timestamptz(3)
+  absoluteExpiresAt DateTime    @db.Timestamptz(3)
+  revokedAt         DateTime?   @db.Timestamptz(3)
+  user              UserAccount @relation(fields: [userId], references: [id], onDelete: Restrict)
+
+  @@index([userId, createdAt, id])
+  @@index([idleExpiresAt, id])
+  @@index([revokedAt, id])
+}
+
+model GenerationCoordinator {
+  realm     String   @id @db.VarChar(40)
+  epoch     String   @db.Uuid
+  updatedAt DateTime @default(now()) @db.Timestamptz(3)
 }
 
 model Conversation {
@@ -101,4 +141,6 @@ model GenerationRun {
   @@unique([ownerId, idempotencyKey])
   @@unique([assistantMessageId, conversationId])
   @@index([conversationId, acceptedAt, id])
+  @@index([ownerId, acceptedAt])
+  @@index([acceptedAt])
 }

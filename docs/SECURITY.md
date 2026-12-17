@@ -1,5 +1,7 @@
 # ELFI CHAT security baseline
 
+The opt-in account API requires exact Origin, a custom header and JSON for mutations. Protected responses are no-store. Durable session revocation, bounded password work and server-owned entitlement are enforced in NestJS. Authentication throttles are process-local. Production HTTPS ingress must be verified before public access.
+
 ## Phase 06 durable private data boundary
 
 Only the separate protected loopback process exposes conversation history. A stable server-configured UUID identifies its local principal; browser owner IDs are ignored. Every conversation query is owner-scoped, and composite foreign keys bind runs and messages to the same conversation. An exclusive advisory lock prevents startup reconciliation while another local process owns that principal; lock loss closes admission and cancels local sessions. The normal production `AppModule` still exposes no private conversation, generation, or cancellation route. Stored content remains untrusted text rendered through the existing safe Markdown path. Operational logs exclude prompts, completions, cookies, keys, and raw upstream errors. Actual provider usage is stored only when reported; missing values remain null. A crash can lose uncheckpointed assistant output, and the local access boundary is not production authentication.

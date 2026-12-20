@@ -7,6 +7,7 @@ import {
   loadLocalConversation,
   localSessionActive,
   LocalChatService,
+  MissingConversation,
   unlockLocalSession,
   safeStreamFailure,
 } from "../services/local-chat-service";
@@ -17,17 +18,34 @@ import { authenticatedFetch } from "../../auth/client";
 const service = new LocalChatService();
 const authenticatedService = new LocalChatService(authenticatedFetch, true);
 
+async function saveAccountModel(modelId: string) {
+  const response = await authenticatedFetch(
+    "http://127.0.0.1:4000/local/models/preference",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ modelId }),
+    },
+  );
+  if (!response.ok) throw new Error("Model preference could not be saved.");
+}
+
 function toChatMessage(message: LocalStoredMessage): ChatMessage {
   if (message.role === "user")
     return {
       id: message.id,
       role: "user",
+      storedId: message.id,
       content: message.content,
       status: "completed",
+      images: message.images,
     };
   return {
     id: message.id,
     role: "assistant",
+    storedId: message.id,
+    inherited: message.inherited,
+    modelId: message.modelId,
     content: message.content,
     status: message.status,
     ...(message.errorCode
@@ -68,6 +86,8 @@ export function LocalInferenceWorkspace({
   onAccepted,
   onBusyChange,
   onGenerationSettled,
+  onRestoredTitle,
+  onMissing,
 }: {
   authenticated?: boolean;
   resetVersion: number;
@@ -77,6 +97,8 @@ export function LocalInferenceWorkspace({
   onAccepted: (id: string) => void;
   onBusyChange: (busy: boolean) => void;
   onGenerationSettled: () => void;
+  onRestoredTitle: (summary: { id: string; title: string }) => void;
+  onMissing: () => void;
 }) {
   const [state, setState] = useState<"checking" | "locked" | "ready">(
     "checking",
@@ -140,18 +162,33 @@ export function LocalInferenceWorkspace({
         setRestoreError("");
         setRestored(result.messages.map(toChatMessage));
         setOlderCursor(result.nextBefore);
+        if (result.conversation) onRestoredTitle(result.conversation);
       })
-      .catch(() => {
+      .catch((error: unknown) => {
         if (active) {
           loadedConversation.current = undefined;
           setRestored(undefined);
-          setRestoreError("Conversation could not be restored.");
+          if (authenticated && error instanceof MissingConversation) {
+            setRestoreError("");
+            onMissing();
+          } else {
+            setRestoreError("Conversation could not be restored.");
+          }
         }
       });
     return () => {
       active = false;
     };
-  }, [state, conversationId, busy, resetVersion, fetcher]);
+  }, [
+    state,
+    conversationId,
+    busy,
+    resetVersion,
+    fetcher,
+    authenticated,
+    onMissing,
+    onRestoredTitle,
+  ]);
 
   async function loadEarlier() {
     if (!conversationId || olderCursor === undefined || olderLoading) return;
@@ -243,10 +280,16 @@ export function LocalInferenceWorkspace({
             : undefined
         }
         models={state === "ready" ? models : undefined}
+        onModelPreference={authenticated ? saveAccountModel : undefined}
+        regenerationEnabled={authenticated}
         conversationId={state === "ready" ? conversationId : undefined}
         restoredMessages={conversationId ? restored : undefined}
-        onConversationAccepted={(id) => {
-          loadedConversation.current = id;
+        onConversationAccepted={(id, forked) => {
+          loadedConversation.current = forked ? undefined : id;
+          if (forked) {
+            setRestored(undefined);
+            setOlderCursor(undefined);
+          }
           onAccepted(id);
         }}
         onBusyChange={onBusyChange}

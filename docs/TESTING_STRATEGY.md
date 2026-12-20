@@ -8,6 +8,30 @@ The reasoning checkpoint passed 114 application tests, 20 tests in the isolated 
 
 The progress correction uses controlled clocks and mocked SenseNova SSE to distinguish idle transport from meaningful progress. It covers blank frames, heartbeats, malformed payloads, progress-only cancellation, answer and usage delivery after progress, and the absolute deadline and event cap. Persistence checks cover a cancelled run without first-text latency and a completed stream with no progress events exposed over HTTP.
 
+## Phase 08D advanced conversation interactions
+
+Run `node apps/api/scripts/test-db.mjs --upgrade-interactions` for a populated pre-08D database with a pinned conversation, archived admission, account, session, messages and reasoning. The disposable database suite covers owner-scoped search outside the sidebar page, literal Unicode and snippet queries, deterministic pages, canonical fork context, original history and atomic admission, and bounded export. Authenticated browser fixtures exercise stale search suppression, dark mobile search, edit review and draft preservation, fork restoration and idempotency, and native Markdown and text downloads.
+
+In the running loopback workspace, search and export existing saved conversations without using the generation allowance. The browser fixture offers a non-paid edit-and-resend test through `pnpm test:e2e:auth`. A live edit-and-resend uses a generation admission and may incur a provider charge.
+
+## Phase 08C conversation management
+
+Run `node apps/api/scripts/test-db.mjs --upgrade-management` to apply the additive migration over a disposable pre-08C schema with a conversation, reasoning metadata, account and session. The PostgreSQL suite also checks pin cursor boundaries, rename preservation, permanent deletion, usage, durable idempotency, and concurrent admission. The authenticated browser suite uses a non-entitled fixture account for keyboard, mobile, pin and rename restoration, delete confirmation, failure recovery and cross-account denial. No paid provider is used.
+
+For manual acceptance, open a saved conversation from the loopback account workspace, use the three-dot menu to pin or rename it, and refresh to check persistence. Review deletion with a conversation you are willing to remove. The Cancel option leaves the conversation intact. These operations do not consume generation quota.
+
+## Phase 08B advanced chat experience
+
+The protected-local browser fixture checks scrolling during incremental SSE updates, stable reader position, keyboard activation of the jump action, manual return to the end, multiline composer expansion, reduced motion, and viewport containment. The authenticated fixture checks regeneration success, a failed empty attempt, cancelled partial output, saved attempts after reload, selection of reasoning effort, and stale-target rejection. PostgreSQL tests check owner scope and competing retries without a provider. Existing fixture admission tests cover entitlement and quota safeguards.
+
+For manual acceptance, sign in at `http://127.0.0.1:3000/app`, open a saved long conversation, scroll up, and press **Scroll to bottom**. Inspect the latest settled answer’s toolbar. Use the authenticated browser fixture to exercise regeneration without a provider charge. In the approved live pilot, clicking **Regenerate response** consumes an admission and can incur a provider charge.
+
+## Phase 08A response actions
+
+Unit and component checks verify exact Markdown, unavailable and rejected clipboard access, retry, a two-second confirmation, timer cleanup, independent message feedback, and action visibility by message state. The protected-local browser fixture exercises the Clipboard API, keyboard activation, separate code copying, and restored Markdown in both themes and at a mobile width. The clipboard interactions must leave the stored fixture unchanged and dispatch no write requests. The account fixture verifies the action on a newly completed and restored answer.
+
+Run `pnpm test:e2e:local --grep "assistant response actions"` to review screenshots under `test-results/phase08a`. To step through the fixture in Edge, append `--debug`. The fixture does not require a provider key or use paid inference.
+
 ## Phase 06 database and protected-history verification
 
 `pnpm test:db` creates a uniquely named disposable database on the configured loopback PostgreSQL server, applies the version-controlled migration, runs real repository, lock, and protected-local HTTP tests, then drops only that test database. The script rejects non-loopback URLs and never resets the developer database. CI runs the same command against its isolated PostgreSQL 17.12 service with placeholder-only credentials. The database suite checks owner-scoped reads, composite FKs, check constraints, active-run and idempotency uniqueness, transaction rollback, terminal compare-and-set, nullable usage, partial cancellation, interrupted-run recovery, advisory-lock exclusivity and connection loss, pagination, server context, and protected HTTP retrieval. Unit fixtures separately test that failed acceptance never invokes a provider.
@@ -49,3 +73,19 @@ Future phases will test authenticated session and CSRF enforcement, durable quot
 Accessibility checks combine automated axe rules with manual keyboard, screen-reader announcement, contrast, zoom, and reduced-motion review. Security checks include IDOR across two users, Markdown XSS payloads, CSRF, duplicate submissions, quota races, and log redaction. Performance checks measure first-token latency, active connections, DB queries, and a long conversation. Do not assert provider behavior from mocks.
 
 Current CI gates: frozen lockfile install, peer and production dependency audit, formatting, lint, strict typecheck, unit tests, Prisma validation/generation, and production builds. `next build` is not a lint gate, so lint runs separately. Run `pnpm test:e2e` locally for browser checks; the GitHub workflow is configured but has not run on a remote. Manual screen-reader, zoom, and broader accessibility review remain open.
+
+## Phase 08E fixtures
+
+Use `pnpm test:e2e:auth` to review a synthetic image upload, fixture response, restoration and keyboard dismissal. The browser fixture uses a disposable database and makes no provider requests. Use `node apps/api/scripts/test-db.mjs --upgrade-images` to verify an upgrade starting from the populated Phase 08D schema. A separately authorized live check should use one small synthetic JPEG or PNG, a short prompt and Instant, subject to the normal pilot allowance. Additional reasoning combinations and provider limits need their own evidence.
+
+## Phase 08E.1 model fixtures and upgrade
+
+Use pnpm test:e2e:auth for the two-model fixture with disposable accounts. It checks model choice and reasoning compatibility, mixed-model history, subset usage, and preference restoration. Adapter fixtures exercise exact Flash payloads and terminal outcomes. Run node apps/api/scripts/test-db.mjs --upgrade-models to verify the populated Phase 08E upgrade including an image reference. Fixture calls never reach SenseNova.
+
+### Phase 08F visual acceptance
+
+Use disposable authenticated and protected-local fixtures to check the reading rail, keyboard and System appearance paths, response details, image aspect ratios, short-height composition, and private image viewing. Verify sidebar and transcript independence after the wheel gesture ends, and verify the search dialog and scrollbars in light, dark, and mobile fixture states. Visual fixtures make no live provider requests. Physical mobile keyboard and manual screen-reader verification remain open.
+
+## Phase 08 closure verification
+
+Local verification passed 281 distinct tests. Vitest passed 214 tests. The PostgreSQL suite passed 55, including 34 also run by Vitest without PostgreSQL. The standard, protected-local, and authenticated Playwright suites passed 15, 17, and 14 tests respectively. Fresh disposable databases applied all eight migrations. `node apps/api/scripts/test-db.mjs --upgrade-management` verified the complete populated Phase 07 to Phase 08 upgrade. The `--upgrade-interactions`, `--upgrade-images`, and `--upgrade-models` runs verified later populated checkpoints. Repeated upgrade suites do not add to the distinct count. These results describe local verification. Remote CI for the Phase 08 commit is pending publication.

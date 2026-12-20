@@ -13,7 +13,7 @@ export interface StreamPersistenceHooks {
     event: GenerationEvent,
     runtimeStatus: string,
   ): Promise<GenerationEvent>;
-  close(runtimeStatus: string): Promise<void>;
+  close(runtimeStatus: string, failureCode?: string): Promise<void>;
 }
 
 const terminalEvents = new Set<GenerationEvent["type"]>([
@@ -72,7 +72,7 @@ export async function handlePreparedGenerationStream(
   privateResponse = false,
 ): Promise<void> {
   const onDisconnect = () => {
-    if (!response.writableEnded) session.cancel();
+    if (!response.writableEnded) session.cancel("transport");
   };
   request.on("aborted", onDisconnect);
   response.on("close", onDisconnect);
@@ -86,11 +86,11 @@ export async function handlePreparedGenerationStream(
       "X-Accel-Buffering": "no",
     });
     response.flushHeaders();
-    if (request.aborted || response.destroyed) session.cancel();
+    if (request.aborted || response.destroyed) session.cancel("transport");
   } catch {
     request.off("aborted", onDisconnect);
     response.off("close", onDisconnect);
-    session.cancel();
+    session.cancel("transport");
     response.destroy();
     return;
   }
@@ -117,7 +117,7 @@ export async function handlePreparedGenerationStream(
       await writeFrame(response, fallback, limits);
     }
   } catch (error: unknown) {
-    session.cancel();
+    session.cancel(response.destroyed ? "transport" : "stream_cleanup");
     if (!response.destroyed && !terminalSent) {
       try {
         const fallback: GenerationEvent = {
@@ -138,9 +138,9 @@ export async function handlePreparedGenerationStream(
   } finally {
     request.off("aborted", onDisconnect);
     response.off("close", onDisconnect);
-    session.cancel();
+    session.cancel("stream_cleanup");
     try {
-      await hooks?.close(session.status);
+      await hooks?.close(session.status, session.terminalFailureCode);
     } catch {
       /* Recovery records a nonterminal durable run. */
     }

@@ -1,7 +1,15 @@
+import {
+  imageLimits,
+  isImageMediaType,
+} from "../../conversations/application/image-policy.js";
 import { GenerationError } from "./generation-error.js";
 import { assistantBehavior } from "./assistant-behavior.js";
 import { isReasoningEffort } from "../domain/reasoning.js";
-import type { GenerationRequest, ProviderEvent } from "./contracts.js";
+import type {
+  GenerationMessage,
+  GenerationRequest,
+  ProviderEvent,
+} from "./contracts.js";
 
 export interface GenerationLimits {
   readonly maxMessages: number;
@@ -21,11 +29,6 @@ export interface GenerationLimits {
   readonly backpressureTimeoutMs: number;
 }
 
-export type GenerationDeadlines = Pick<
-  GenerationLimits,
-  "stallTimeoutMs" | "overallTimeoutMs"
->;
-
 const defaults: GenerationLimits = {
   maxMessages: 32,
   maxMessageChars: 8_000,
@@ -38,8 +41,8 @@ const defaults: GenerationLimits = {
   quotaWindowMs: 60 * 60_000,
   maxEntries: 512,
   idempotencyTtlMs: 10 * 60_000,
-  overallTimeoutMs: 60_000,
-  stallTimeoutMs: 15_000,
+  overallTimeoutMs: 120_000,
+  stallTimeoutMs: 60_000,
   maxSseBufferBytes: 64_000,
   backpressureTimeoutMs: 5_000,
 };
@@ -106,9 +109,14 @@ export function parseGenerationRequest(
   let bytes = Buffer.byteLength(assistantBehavior.content, "utf8");
   if (assistantBehavior.content.length > limits.maxMessageChars)
     throw new GenerationError("INVALID_REQUEST");
-  const messages: { role: "user" | "assistant"; content: string }[] = [];
+  const messages: GenerationMessage[] = [];
+  let imageCount = 0;
+  let imageBytes = 0;
   for (const message of value.messages as unknown[]) {
-    if (!isRecord(message) || !exactKeys(message, ["role", "content"]))
+    if (
+      !isRecord(message) ||
+      !exactKeys(message, ["role", "content", "images"])
+    )
       throw new GenerationError("INVALID_REQUEST");
     if (message.role !== "user" && message.role !== "assistant")
       throw new GenerationError("INVALID_REQUEST");
@@ -122,7 +130,38 @@ export function parseGenerationRequest(
     bytes += Buffer.byteLength(message.content, "utf8");
     if (bytes > limits.maxInputBytes)
       throw new GenerationError("INVALID_REQUEST");
-    messages.push({ role: message.role, content: message.content });
+    const images = [];
+    if (message.images !== undefined) {
+      if (
+        message.role !== "user" ||
+        !Array.isArray(message.images) ||
+        message.images.length > imageLimits.perMessage
+      )
+        throw new GenerationError("INVALID_REQUEST");
+      for (const item of message.images as unknown[]) {
+        if (
+          !isRecord(item) ||
+          !isImageMediaType(item.mediaType) ||
+          !(item.bytes instanceof Uint8Array) ||
+          !item.bytes.length ||
+          item.bytes.length > imageLimits.fileBytes
+        )
+          throw new GenerationError("INVALID_REQUEST");
+        imageCount++;
+        imageBytes += item.bytes.length;
+        if (
+          imageCount > imageLimits.perContext ||
+          imageBytes > imageLimits.contextBytes
+        )
+          throw new GenerationError("CONTEXT_LIMIT_EXCEEDED");
+        images.push({ mediaType: item.mediaType, bytes: item.bytes });
+      }
+    }
+    messages.push({
+      role: message.role,
+      content: message.content,
+      ...(images.length ? { images } : {}),
+    });
   }
   if (messages.at(-1)?.role !== "user")
     throw new GenerationError("INVALID_REQUEST");
@@ -169,7 +208,14 @@ export function parseProviderEvent(
   }
   if (value.type === "usage") {
     if (
-      !exactKeys(value, ["type", "inputTokens", "outputTokens", "totalTokens"])
+      !exactKeys(value, [
+        "type",
+        "inputTokens",
+        "outputTokens",
+        "totalTokens",
+        "reasoningTokens",
+        "cachedTokens",
+      ])
     )
       throw new GenerationError("GENERATION_FAILED");
     const inputTokens = value.inputTokens;
@@ -181,16 +227,36 @@ export function parseProviderEvent(
       totalTokens === undefined
     )
       throw new GenerationError("GENERATION_FAILED");
-    for (const count of [inputTokens, outputTokens, totalTokens]) {
+    const { reasoningTokens, cachedTokens } = value;
+    for (const count of [
+      inputTokens,
+      outputTokens,
+      totalTokens,
+      reasoningTokens,
+      cachedTokens,
+    ]) {
       if (
         count !== undefined &&
-        (typeof count !== "number" || !Number.isSafeInteger(count) || count < 0)
+        (typeof count !== "number" ||
+          !Number.isInteger(count) ||
+          count < 0 ||
+          count > 2_147_483_647)
       ) {
         throw new GenerationError("GENERATION_FAILED");
       }
     }
     return {
       type: "usage",
+      ...(typeof reasoningTokens === "number" &&
+      typeof outputTokens === "number" &&
+      reasoningTokens <= outputTokens
+        ? { reasoningTokens }
+        : {}),
+      ...(typeof cachedTokens === "number" &&
+      typeof inputTokens === "number" &&
+      cachedTokens <= inputTokens
+        ? { cachedTokens }
+        : {}),
       ...(typeof inputTokens === "number" ? { inputTokens } : {}),
       ...(typeof outputTokens === "number" ? { outputTokens } : {}),
       ...(typeof totalTokens === "number" ? { totalTokens } : {}),

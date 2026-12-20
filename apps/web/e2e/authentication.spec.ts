@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
 
 const origin = "http://127.0.0.1:3003";
 const headers = {
@@ -9,6 +10,606 @@ const headers = {
   "Content-Type": "application/json",
 };
 const password = "a fixture only memorable phrase";
+
+test("searches complete owned history and downloads readable snapshots without inference", async ({
+  page,
+  request: signedOut,
+  playwright,
+}) => {
+  expect(
+    (
+      await page.request.post("/v1/auth/login", {
+        headers,
+        data: { email: "management@example.test", password },
+      })
+    ).status(),
+  ).toBe(200);
+  const initial = await page.request.post("/v1/conversations/search", {
+    headers,
+    data: { q: "CAFÉ" },
+  });
+  expect(initial.status()).toBe(200);
+  const { data } = await initial.json();
+  expect(data.items).toHaveLength(1);
+  const id = data.items[0].id;
+  const denied = await page.request.post("/v1/runs", {
+    headers: { ...headers, "Idempotency-Key": randomUUID() },
+    data: {
+      conversationId: id,
+      editUserMessageId: randomUUID(),
+      modelId: "sensenova-6.8-flash-lite",
+      text: "Denied edit",
+    },
+  });
+  expect(denied.status()).toBe(403);
+  expect(
+    (
+      await page.request.post("/v1/conversations/search", {
+        headers,
+        data: { q: " " },
+      })
+    ).status(),
+  ).toBe(400);
+  expect(
+    (
+      await signedOut.post("/v1/conversations/search", {
+        headers,
+        data: { q: "café" },
+      })
+    ).status(),
+  ).toBe(401);
+  const foreign = await playwright.request.newContext({ baseURL: origin });
+  try {
+    expect(
+      (
+        await foreign.post("/v1/auth/login", {
+          headers,
+          data: { email: "forking@example.test", password },
+        })
+      ).status(),
+    ).toBe(200);
+    expect(
+      await (
+        await foreign.post("/v1/conversations/search", {
+          headers,
+          data: { q: "café" },
+        })
+      ).json(),
+    ).toMatchObject({ data: { items: [] } });
+    expect(
+      (await foreign.get(`/v1/conversations/${id}/export?format=md`)).status(),
+    ).toBe(404);
+  } finally {
+    await foreign.dispose();
+  }
+  const generations: string[] = [];
+  page.on("request", (request) => {
+    if (request.method() === "POST" && request.url().endsWith("/v1/runs"))
+      generations.push(request.url());
+  });
+  await page.setViewportSize({ width: 1366, height: 850 });
+  await page.goto("/app");
+  const search = page.getByRole("button", {
+    name: "Search conversations",
+    exact: true,
+  });
+  await page.emulateMedia({ colorScheme: "light" });
+  await search.click();
+  const input = page.getByRole("searchbox", { name: "Search query" });
+  const searchDialog = page.getByRole("dialog", {
+    name: "Search conversations",
+  });
+  await expect(input).toBeFocused();
+  await expect(input).toHaveAttribute("placeholder", "Search conversations...");
+  await expect(input).toHaveCSS("outline-style", "none");
+  await expect(searchDialog.locator(".conversation-search-field")).toHaveCSS(
+    "outline-style",
+    "solid",
+  );
+  await expect(searchDialog).toHaveCSS("width", "576px");
+  await expect(
+    searchDialog.getByText("Find a conversation by title or message."),
+  ).toHaveCount(0);
+  await page.screenshot({
+    path: "test-results/phase08f/search-empty-light.png",
+  });
+  await input.fill("no such conversation");
+  await expect(page.getByText("No conversations found.")).toBeVisible();
+  await page.screenshot({
+    path: "test-results/phase08f/search-no-results.png",
+  });
+  const stale = Promise.withResolvers<void>();
+  const releaseStale = Promise.withResolvers<void>();
+  await page.route("**/v1/conversations/search", async (route) => {
+    if (route.request().postDataJSON()?.q !== "slow") {
+      await route.continue();
+      return;
+    }
+    stale.resolve();
+    await releaseStale.promise;
+    await route.fulfill({ json: { data: { items: [] } } }).catch(() => {});
+  });
+  await input.fill("slow");
+  await stale.promise;
+  await input.fill("CAFÉ");
+  const result = page.getByRole("button", {
+    name: /Fixture title to manage.*Café/,
+  });
+  await expect(result).toBeVisible();
+  releaseStale.resolve();
+  await expect(page.locator(".conversation-search-results mark")).toHaveText(
+    "Café",
+  );
+  await page.screenshot({
+    path: "test-results/phase08f/search-results-light.png",
+  });
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.screenshot({
+    path: "test-results/phase08f/search-results-dark.png",
+  });
+  await page.keyboard.press("Escape");
+  await expect(search).toBeFocused();
+  await page.setViewportSize({ width: 390, height: 820 });
+  await page.emulateMedia({ colorScheme: "light" });
+  await page.getByRole("button", { name: "Open navigation" }).click();
+  await search.click();
+  await input.fill("café");
+  await expect(result).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Clear", exact: true }),
+  ).toHaveCSS("white-space", "nowrap");
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(
+    390,
+  );
+  await expect(searchDialog).toHaveCSS("width", "358px");
+  await page.screenshot({
+    path: "test-results/phase08f/search-mobile-light.png",
+  });
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.screenshot({
+    path: "test-results/phase08f/search-mobile-dark.png",
+  });
+  await result.click();
+  await expect(page).toHaveURL(new RegExp(`conversation=${id}$`));
+  await expect(page.getByText("Café notes.")).toBeVisible();
+  await page.setViewportSize({ width: 1366, height: 850 });
+  const actions = page.getByRole("button", {
+    name: "Actions for Fixture title to manage",
+  });
+  for (const [format, label] of [
+    ["md", "Markdown (.md)"],
+    ["txt", "Plain text (.txt)"],
+  ] as const) {
+    await actions.click();
+    await page.getByRole("menuitem", { name: "Export conversation" }).click();
+    if (format === "md")
+      await page.screenshot({ path: "test-results/phase08f/export-dark.png" });
+    const ready = page.waitForEvent("download");
+    await page.getByRole("button", { name: label, exact: true }).click();
+    const download = await ready;
+    expect(download.suggestedFilename()).toBe(
+      `elfi-chat-Fixture-title-to-manage.${format}`,
+    );
+    const path = await download.path();
+    if (!path) throw new Error("Fixture download unavailable");
+    const text = await readFile(path, "utf8");
+    expect(text).toContain("Café notes.");
+    expect(text).toContain("const x = 1;");
+    expect(text).toContain("| A | B |");
+    expect(text.indexOf("User")).toBeLessThan(text.indexOf("Assistant"));
+    expect(text).not.toContain("reasoningEffort");
+    await expect(actions).toBeFocused();
+  }
+  expect(generations).toEqual([]);
+});
+
+test("edits an owned earlier message into a durable fork while keeping the original and composer draft", async ({
+  page,
+}) => {
+  expect(
+    (
+      await page.request.post("/v1/auth/login", {
+        headers,
+        data: { email: "forking@example.test", password },
+      })
+    ).status(),
+  ).toBe(200);
+  const { data } = await (await page.request.get("/v1/conversations")).json();
+  const source = data.items[0].id;
+  await page.setViewportSize({ width: 1366, height: 880 });
+  await page.goto(`/app?conversation=${source}`);
+  const edit = page
+    .locator(".message-user")
+    .filter({ hasText: "Original edit target" })
+    .getByRole("button", { name: "Edit message" });
+  const composer = page.getByRole("textbox", { name: "Message ELFI CHAT" });
+  await composer.fill("Keep the main composer draft.");
+  await edit.click();
+  const editor = page.getByRole("textbox", { name: "Edited message" });
+  await expect(editor).toHaveValue("Original edit target");
+  await expect(editor).toBeFocused();
+  await page.screenshot({
+    path: "test-results/phase08f/edit-message-light.png",
+  });
+  await editor.fill("Discarded edit");
+  await page.keyboard.press("Escape");
+  await expect(editor).toHaveCount(0);
+  await expect(
+    page.getByText("Original edit target", { exact: true }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: /Reasoning effort:/ }).click();
+  await page.getByRole("menuitemradio", { name: "Low", exact: true }).click();
+  await edit.click();
+  await editor.fill(" ");
+  await page.getByRole("button", { name: "Send edited message" }).click();
+  await expect(
+    page.getByText("Enter a message of 1 to 8,000 characters."),
+  ).toBeVisible();
+  await editor.fill("Edited fork prompt");
+  await page.route(
+    "**/v1/runs",
+    (route) =>
+      route.fulfill({
+        status: 429,
+        json: { error: { code: "QUOTA_EXCEEDED" } },
+      }),
+    { times: 1 },
+  );
+  await page.getByRole("button", { name: "Send edited message" }).click();
+  await expect(page.getByText(/Your edit was kept/)).toBeVisible();
+  await expect(editor).toHaveValue("Edited fork prompt");
+  await expect(composer).toHaveValue("Keep the main composer draft.");
+  const dispatched = page.waitForRequest("**/v1/runs");
+  await page.getByRole("button", { name: "Send edited message" }).click();
+  const request = await dispatched;
+  const body = request.postDataJSON();
+  expect(body).toMatchObject({
+    conversationId: source,
+    text: "Edited fork prompt",
+    editUserMessageId: expect.any(String),
+    reasoningEffort: "low",
+  });
+  await expect(page.getByText("Fixture fork answer.")).toBeVisible();
+  await expect(page.getByText("Earlier answer")).toBeVisible();
+  await expect(
+    page.getByText("Later source question", { exact: true }),
+  ).toHaveCount(0);
+  await expect(composer).toHaveValue("Keep the main composer draft.");
+  const forkUrl = page.url();
+  expect(forkUrl).not.toContain(source);
+  await page.screenshot({
+    path: "test-results/phase08f/edited-fork-light.png",
+  });
+  await page.reload();
+  await expect(page.getByText("Canonical historical answer")).toBeVisible();
+  await expect(page.getByText("Fixture fork answer.")).toBeVisible();
+  const replay = await page.request.post("/v1/runs", {
+    headers: {
+      ...headers,
+      "Idempotency-Key": request.headers()["idempotency-key"],
+    },
+    data: body,
+  });
+  expect(replay.status()).toBe(409);
+  await page.goto(`/app?conversation=${source}`);
+  await expect(
+    page.getByText("Later source question", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByText("Original edit target", { exact: true }),
+  ).toBeVisible();
+  await edit.click();
+  await editor.fill("Fail edited fixture");
+  await page.getByRole("button", { name: "Send edited message" }).click();
+  await expect(page.locator(".message-error")).toContainText(
+    "PROVIDER_UNAVAILABLE",
+  );
+  await expect(page.getByText("Canonical historical answer")).toBeVisible();
+  await page.goto(`/app?conversation=${source}`);
+  await edit.click();
+  await editor.fill("Hold edited fixture");
+  await page.getByRole("button", { name: "Send edited message" }).click();
+  await expect(page.getByText("Partial edited answer.")).toBeVisible();
+  await page.getByRole("button", { name: "Stop response" }).click();
+  await expect(
+    page.locator(".lattice-label", { hasText: /Generation stopped/ }),
+  ).toBeVisible();
+  await expect(page.getByText("Canonical historical answer")).toBeVisible();
+});
+
+test("manages pinned history, renames and confirms permanent deletion without inference access", async ({
+  page,
+  request: signedOut,
+  playwright,
+}) => {
+  const login = (request: typeof signedOut, email: string) =>
+    request.post("/v1/auth/login", { headers, data: { email, password } });
+  expect((await login(page.request, "management@example.test")).status()).toBe(
+    200,
+  );
+  const history = await page.request.get("/v1/conversations");
+  const { data } = await history.json();
+  const target = data.items.find(
+    (item: { title: string }) => item.title === "Fixture title to manage",
+  );
+  const kept = data.items.find(
+    (item: { title: string }) => item.title === "Fixture conversation to keep",
+  );
+  expect(target).toBeDefined();
+  expect(kept).toBeDefined();
+  const path = `/v1/conversations/${target.id}`;
+  expect(
+    (
+      await signedOut.post(path + "/update", {
+        headers,
+        data: { pinned: true },
+      })
+    ).status(),
+  ).toBe(401);
+  expect(
+    (
+      await page.request.post(path + "/update", {
+        headers: { ...headers, Origin: "https://example.test" },
+        data: { pinned: true },
+      })
+    ).status(),
+  ).toBe(403);
+  expect(
+    (
+      await page.request.post(path + "/delete", {
+        headers: { Origin: origin, "Content-Type": "application/json" },
+        data: {},
+      })
+    ).status(),
+  ).toBe(403);
+  expect(
+    (
+      await page.request.post(path + "/update", {
+        headers,
+        data: { title: " ", ownerId: target.id },
+      })
+    ).status(),
+  ).toBe(400);
+  const foreign = await playwright.request.newContext({ baseURL: origin });
+  try {
+    expect((await login(foreign, "streaming@example.test")).status()).toBe(200);
+    for (const change of [{ pinned: true }, { title: "Foreign" }])
+      expect(
+        (
+          await foreign.post(path + "/update", { headers, data: change })
+        ).status(),
+      ).toBe(404);
+    expect(
+      (await foreign.post(path + "/delete", { headers, data: {} })).status(),
+    ).toBe(404);
+  } finally {
+    await foreign.dispose();
+  }
+  await page.setViewportSize({ width: 1366, height: 850 });
+  await page.goto(`/app?conversation=${target.id}`);
+  const title = "Fixture title to manage";
+  const renamed = "🦉 Reading notes";
+  const actions = (label: string) =>
+    page.getByRole("button", { name: `Actions for ${label}`, exact: true });
+  const menu = page.getByRole("menu", { name: "Conversation actions" });
+  const dialog = (label: string) => page.getByRole("dialog", { name: label });
+  await expect(page.getByText("Saved management reply.")).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Send message" }),
+  ).toBeDisabled();
+  await actions(title).focus();
+  await page.keyboard.press("ArrowDown");
+  await expect(
+    menu.getByRole("menuitem", { name: "Pin", exact: true }),
+  ).toBeFocused();
+  await page.screenshot({ path: "test-results/phase08f/menu-light.png" });
+  await page.keyboard.press("Escape");
+  await expect(menu).toHaveCount(0);
+  await expect(actions(title)).toBeFocused();
+  await actions(title).click();
+  await page.locator(".topbar-title").click();
+  await expect(menu).toHaveCount(0);
+  await actions(title).click();
+  await menu.getByRole("menuitem", { name: "Pin", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Pinned" })).toBeVisible();
+  await expect(page.locator(".topbar-title")).toHaveText(title);
+  await expect(actions(title)).toHaveCount(1);
+  await page.reload();
+  await expect(page.getByRole("heading", { name: "Pinned" })).toBeVisible();
+  await page.screenshot({ path: "test-results/phase08f/pinned-light.png" });
+  await actions(title).click();
+  await menu.getByRole("menuitem", { name: "Rename" }).click();
+  await expect(
+    dialog("Rename conversation").getByRole("textbox"),
+  ).toBeFocused();
+  await page.screenshot({ path: "test-results/phase08f/rename-light.png" });
+  await page.getByLabel("Conversation title").fill("Cancelled title");
+  await page.keyboard.press("Escape");
+  await expect(dialog("Rename conversation")).toHaveCount(0);
+  await expect(page.locator(".topbar-title")).toHaveText(title);
+  await actions(title).click();
+  await menu.getByRole("menuitem", { name: "Rename" }).click();
+  await page.getByLabel("Conversation title").fill(renamed);
+  await page.keyboard.press("Enter");
+  await expect(page.locator(".topbar-title")).toHaveText(renamed);
+  await page.reload();
+  await expect(actions(renamed)).toBeVisible();
+  await actions(renamed).click();
+  await menu.getByRole("menuitem", { name: "Unpin" }).click();
+  await expect(page.getByRole("heading", { name: "Pinned" })).toHaveCount(0);
+  await expect(page.getByText("Saved management reply.")).toBeVisible();
+
+  await actions("Fixture inactive conversation").click();
+  await menu.getByRole("menuitem", { name: "Delete" }).click();
+  await dialog("Delete conversation?")
+    .getByRole("button", { name: "Delete conversation" })
+    .click();
+  await expect(actions("Fixture inactive conversation")).toHaveCount(0);
+  await expect(page.locator(".topbar-title")).toHaveText(renamed);
+  await expect(page.getByText("Saved management reply.")).toBeVisible();
+
+  await page.emulateMedia({ colorScheme: "dark" });
+  await actions(renamed).click();
+  await page.screenshot({ path: "test-results/phase08f/menu-dark.png" });
+  await menu.getByRole("menuitem", { name: "Delete" }).click();
+  const confirmation = dialog("Delete conversation?");
+  const description = await confirmation.locator("p").boundingBox();
+  const dialogBounds = await confirmation.boundingBox();
+  expect(description?.width ?? 0).toBeGreaterThan(
+    (dialogBounds?.width ?? 0) - 56,
+  );
+  await expect(
+    confirmation.getByRole("button", { name: "Cancel" }),
+  ).toBeFocused();
+  await page.screenshot({ path: "test-results/phase08f/delete-dark.png" });
+  await confirmation.getByRole("button", { name: "Cancel" }).click();
+  await expect(page.locator(".topbar-title")).toHaveText(renamed);
+  await page.route(`**${path}/delete`, (route) =>
+    route.fulfill({ status: 503, json: {} }),
+  );
+  await actions(renamed).click();
+  await menu.getByRole("menuitem", { name: "Delete" }).click();
+  await confirmation
+    .getByRole("button", { name: "Delete conversation" })
+    .click();
+  await expect(confirmation.getByRole("alert")).toContainText("Try again");
+  await page.unroute(`**${path}/delete`);
+  await confirmation
+    .getByRole("button", { name: "Delete conversation" })
+    .click();
+  await expect(page).toHaveURL(origin + "/app");
+  await expect(page.getByText("Make room for curiosity.")).toBeVisible();
+  expect((await page.request.get(path)).status()).toBe(404);
+  await page.goto(`/app?conversation=${target.id}`);
+  await expect(page).toHaveURL(origin + "/app");
+
+  await page.setViewportSize({ width: 390, height: 800 });
+  await page.getByRole("button", { name: "Open navigation" }).click();
+  await actions(kept.title).click();
+  await expect(menu).toBeInViewport({ ratio: 1 });
+  await page.screenshot({ path: "test-results/phase08f/mobile-dark.png" });
+  await page.keyboard.press("Escape");
+  await expect(menu).toHaveCount(0);
+  await expect(actions(kept.title)).toBeFocused();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(
+    390,
+  );
+  await actions(kept.title).click();
+  await menu.getByRole("menuitem", { name: "Pin", exact: true }).click();
+  expect(
+    (
+      await page.request.post(`/v1/conversations/${kept.id}/delete`, {
+        headers,
+        data: {},
+      })
+    ).status(),
+  ).toBe(204);
+  await page.reload();
+  await page.getByRole("button", { name: "Open navigation" }).click();
+  await expect(actions(kept.title)).toHaveCount(0);
+});
+
+test("regenerates the latest owned response and retains prior attempts after refresh", async ({
+  page,
+  request: signedOut,
+}) => {
+  expect(
+    (
+      await page.request.post("/v1/auth/login", {
+        headers,
+        data: { email: "streaming@example.test", password },
+      })
+    ).status(),
+  ).toBe(200);
+  await page.setViewportSize({ width: 1366, height: 900 });
+  await page.goto("/app");
+  const draft = page.getByRole("textbox", { name: "Message ELFI CHAT" });
+  const send = page.getByRole("button", { name: "Send message" });
+  const regenerate = page.getByRole("button", { name: "Regenerate response" });
+  const selectEffort = async (name: string) => {
+    await page.getByRole("button", { name: /Reasoning effort:/ }).click();
+    await page.getByRole("menuitemradio", { name, exact: true }).click();
+  };
+  await draft.fill("Earlier fixture question");
+  await send.click();
+  await expect(regenerate).toBeVisible();
+  await draft.fill("Regenerate this fixture");
+  await send.click();
+  await expect(page.getByText("Attempt with high reasoning.")).toBeVisible();
+  await expect(regenerate).toHaveCount(1);
+  await page.screenshot({ path: "test-results/phase08f/toolbar-light.png" });
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.screenshot({ path: "test-results/phase08f/toolbar-dark.png" });
+
+  await selectEffort("Low");
+  await draft.fill("Keep this separate draft");
+  const request = page.waitForRequest("**/v1/runs");
+  await regenerate.click();
+  const submitted = await request;
+  const target = submitted.postDataJSON();
+  expect(target).toMatchObject({
+    reasoningEffort: "low",
+    regenerateAssistantId: expect.any(String),
+  });
+  expect(target).not.toHaveProperty("text");
+  await expect(page.locator(".message-error")).toContainText(
+    "PROVIDER_UNAVAILABLE",
+  );
+  await expect(page.getByText("Attempt with high reasoning.")).toBeVisible();
+  await expect(draft).toHaveValue("Keep this separate draft");
+  await expect(
+    page
+      .locator(".message-assistant")
+      .last()
+      .getByRole("button", { name: "Copy response" }),
+  ).toHaveCount(0);
+  await page.screenshot({
+    path: "test-results/phase08f/regeneration-failed.png",
+  });
+  const stale = await page.request.post("/v1/runs", {
+    headers: { ...headers, "Idempotency-Key": randomUUID() },
+    data: target,
+  });
+  expect(stale.status()).toBe(409);
+  const key = submitted.headers()["idempotency-key"];
+  const replay = await page.request.post("/v1/runs", {
+    headers: { ...headers, "Idempotency-Key": key },
+    data: target,
+  });
+  expect(replay.status()).toBe(409);
+  expect(await replay.json()).toMatchObject({
+    error: { code: "DUPLICATE_REQUEST" },
+  });
+  const signedOutAttempt = await signedOut.post("/v1/runs", {
+    headers: { ...headers, "Idempotency-Key": randomUUID() },
+    data: target,
+  });
+  expect(signedOutAttempt.status()).toBe(401);
+
+  await selectEffort("Medium");
+  await regenerate.click();
+  await expect(page.getByText("Attempt with medium reasoning.")).toBeVisible();
+  await expect(regenerate).toHaveCount(0);
+  await page.screenshot({
+    path: "test-results/phase08f/regeneration-streaming.png",
+  });
+  await page.getByRole("button", { name: "Stop response" }).click();
+  await expect(regenerate).toBeVisible();
+
+  await selectEffort("Max");
+  await regenerate.click();
+  await expect(page.getByText("Attempt with max reasoning.")).toBeVisible();
+  await expect(regenerate).toBeVisible();
+  await page.screenshot({
+    path: "test-results/phase08f/regeneration-completed.png",
+  });
+  await page.reload();
+  await expect(page.locator(".message-user")).toHaveCount(2);
+  await expect(page.locator(".message-assistant")).toHaveCount(5);
+  await expect(page.getByText("Attempt with high reasoning.")).toBeVisible();
+  await expect(page.getByText("Attempt with max reasoning.")).toBeVisible();
+  await expect(regenerate).toHaveCount(1);
+});
 
 async function registrationFields(page: Page, email: string) {
   await page.getByLabel("Email address").fill(email);
@@ -131,13 +732,19 @@ test("same-origin authentication, logout and private cache checks", async ({
   await expect(account).toHaveAttribute("aria-expanded", "true");
   await expect(page.getByText(email, { exact: true })).toBeVisible();
   await page.keyboard.press("Tab");
+  const systemAppearance = page.getByRole("button", {
+    name: "System appearance",
+  });
+  await expect(systemAppearance).toBeFocused();
+  await page.keyboard.press("Tab");
   await expect(signOut).toBeFocused();
   await page.keyboard.press("Escape");
   await expect(account).toBeFocused();
   await expect(signOut).toBeHidden();
   await page.emulateMedia({ colorScheme: "light" });
   await account.click();
-  await page.screenshot({ path: "test-results/auth/profile-light.png" });
+  await expect(systemAppearance).toHaveAttribute("aria-pressed", "true");
+  await page.screenshot({ path: "test-results/phase08f/profile-light.png" });
   await page.getByText("New conversation", { exact: true }).click();
   await expect(signOut).toBeHidden();
   await page.emulateMedia({ colorScheme: "dark" });
@@ -363,6 +970,14 @@ test("relays SSE, enforces ownership for cancel and restores only the owning acc
     };
   });
   expect(stream.cache).toContain("no-store");
+  const activeDeletion = await page.request.post(
+    `/v1/conversations/${stream.conversation}/delete`,
+    { headers, data: {} },
+  );
+  expect(activeDeletion.status()).toBe(409);
+  expect(await activeDeletion.json()).toMatchObject({
+    error: { code: "CONVERSATION_ACTIVE" },
+  });
   expect((await request.get(`/v1/runs/${stream.id}`)).status()).toBe(404);
   expect(
     (await request.get(`/v1/conversations/${stream.conversation}`)).status(),
@@ -412,8 +1027,19 @@ test("cancels an active stream after session expiry", async ({ request }) => {
     },
   });
   expect(stream.status()).toBe(200);
-  expect(await stream.text()).toContain("event: run.cancelled");
+  const events = await stream.text();
+  expect(events).toContain("event: run.cancelled");
+  const conversationId = events.match(/"conversationId":"([^"]+)"/)?.[1];
+  expect(conversationId).toBeDefined();
   expect((await request.get("/v1/auth/session")).status()).toBe(401);
+  expect(
+    (
+      await request.post(`/v1/conversations/${conversationId}/update`, {
+        headers,
+        data: { pinned: true },
+      })
+    ).status(),
+  ).toBe(401);
   expect((await request.post("/v1/runs", { headers, data: {} })).status()).toBe(
     401,
   );
@@ -448,10 +1074,20 @@ test("entitled chat offers all reasoning options and restores timed Markdown and
   await expect(page.locator(".message-assistant strong")).toHaveText(
     "Fixture Markdown.",
   );
+  await expect(page.getByText(/12 input tokens/)).toBeHidden();
+  await page.getByText("Response details", { exact: true }).last().click();
   await expect(page.getByText(/12 input tokens/)).toBeVisible();
-  await expect(page.locator(".generation-total")).toContainText(
-    "Total response",
-  );
+  await expect(page.getByText(/Total response/)).toBeVisible();
+  const composerGap = await page
+    .locator(".composer")
+    .evaluate((element) =>
+      Math.round(window.innerHeight - element.getBoundingClientRect().bottom),
+    );
+  expect(composerGap).toBeGreaterThanOrEqual(16);
+  expect(composerGap).toBeLessThanOrEqual(24);
+  await expect(
+    page.getByRole("button", { name: "Copy response" }),
+  ).toBeVisible();
   const conversation = page.url();
   await page.reload();
   await expect(page.locator(".message-assistant strong")).toHaveText(
@@ -462,7 +1098,11 @@ test("entitled chat offers all reasoning options and restores timed Markdown and
   await expect(page).toHaveURL(origin + "/login");
   expect((await login()).status()).toBe(200);
   await page.goto(conversation);
-  await expect(page.locator(".message-usage")).toContainText("7 output tokens");
+  await page.getByText("Response details", { exact: true }).last().click();
+  await expect(page.getByText("7 output tokens")).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Copy response" }),
+  ).toBeVisible();
 
   await page.route("**/v1/runs", (route) =>
     route.fulfill({
@@ -474,7 +1114,7 @@ test("entitled chat offers all reasoning options and restores timed Markdown and
   await draft.fill("Keep this authenticated draft");
   await send.click();
   await expect(page.locator(".chat-error")).toContainText(
-    "Try again in 1 min 15 sec. Your draft was kept.",
+    "Try again in 1m 15s. Your draft was kept.",
   );
   await expect(draft).toHaveValue("Keep this authenticated draft");
   await page.unroute("**/v1/runs");
@@ -483,4 +1123,334 @@ test("entitled chat offers all reasoning options and restores timed Markdown and
   await expect(page.locator(".message-error")).toContainText(
     "PROVIDER_UNAVAILABLE",
   );
+});
+
+test("uploads private images and restores the multimodal conversation", async ({
+  page,
+  request,
+}) => {
+  test.setTimeout(75_000);
+  let generationPosts = 0;
+  page.on("request", (request) => {
+    if (
+      request.method() === "POST" &&
+      new URL(request.url()).pathname === "/v1/runs"
+    )
+      generationPosts++;
+  });
+  const png = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAACAAAAASCAIAAAC1qksFAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAKElEQVQ4jWM4UBpAU8QwakHpaBAFjKaiA6MZLWC0qDgwWpqW0rbCAQBvCGtuaelbYAAAAABJRU5ErkJggg==",
+    "base64",
+  );
+  const uploadHeaders = {
+    ...headers,
+    "Content-Type": "application/octet-stream",
+    "X-Elfi-Filename": "fixture.png",
+  };
+  expect(
+    (
+      await request.post("/v1/attachments", {
+        headers: uploadHeaders,
+        data: png,
+      })
+    ).status(),
+  ).toBe(401);
+  expect(
+    (
+      await page.request.post("/v1/auth/login", {
+        headers,
+        data: { email: "streaming@example.test", password },
+      })
+    ).status(),
+  ).toBe(200);
+  await page.goto("/app");
+  await expect(
+    page.getByRole("button", { name: "Attach images" }),
+  ).toBeVisible();
+  await page.screenshot({ path: "test-results/phase08f/composer.png" });
+  const composer = page.locator(".composer");
+  await expect(page.getByText("Ready to send")).toHaveCount(0);
+  for (const [name, width, height] of [
+    ["portrait", 48, 120],
+    ["square", 88, 88],
+  ] as const) {
+    const data = await page.evaluate(
+      ({ width, height }) => {
+        const canvas = document.createElement("canvas");
+        canvas.width = width;
+        canvas.height = height;
+        const context = canvas.getContext("2d");
+        if (!context) throw new Error("Canvas unavailable");
+        context.fillStyle = "#b36d4c";
+        context.fillRect(0, 0, width, height);
+        context.fillStyle = "#53473f";
+        context.fillRect(width / 4, height / 6, width / 2, height / 2);
+        return canvas.toDataURL("image/png").split(",")[1];
+      },
+      { width, height },
+    );
+    const filename = name + ".png";
+    await page.locator('input[type="file"]').setInputFiles({
+      name: filename,
+      mimeType: "image/png",
+      buffer: Buffer.from(data, "base64"),
+    });
+    const preview = page.getByRole("img", { name: filename });
+    await expect
+      .poll(() =>
+        preview.evaluate((image) => {
+          const bounds = image.getBoundingClientRect();
+          return bounds.width / bounds.height;
+        }),
+      )
+      .toBeCloseTo(width / height, 1);
+  }
+  await page.getByText("Image privacy", { exact: true }).click();
+  await expect(page.getByText(/Images you submit are sent/)).toBeVisible();
+  await page.screenshot({
+    path: "test-results/phase08f/portrait-and-square.png",
+  });
+  await page.getByText("Image privacy", { exact: true }).click();
+  await page.getByRole("button", { name: "Remove portrait.png" }).click();
+  await page.getByRole("button", { name: "Remove square.png" }).click();
+  const dataTransfer = await page.evaluateHandle(
+    (bytes) => {
+      const transfer = new DataTransfer();
+      transfer.items.add(
+        new File([new Uint8Array(bytes)], "dropped.png", { type: "image/png" }),
+      );
+      return transfer;
+    },
+    [...png],
+  );
+  await composer.dispatchEvent("dragenter", { dataTransfer });
+  await expect(composer).toHaveAttribute("data-image-drag", "");
+  await page.screenshot({ path: "test-results/phase08f/drop-target.png" });
+  await composer.dispatchEvent("drop", { dataTransfer });
+  await expect(
+    page.getByRole("button", { name: "View dropped.png" }),
+  ).toBeVisible();
+  await page
+    .locator('input[type="file"]')
+    .setInputFiles({ name: "fixture.png", mimeType: "image/png", buffer: png });
+  await expect(
+    page.getByRole("button", { name: "View fixture.png" }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: /^Model:/ }).click();
+  await page
+    .getByRole("menuitemradio", { name: "SenseNova 6.9 Flash", exact: true })
+    .click();
+  await expect(
+    page.getByRole("button", { name: "View fixture.png" }),
+  ).toBeVisible();
+  await page.screenshot({
+    path: "test-results/phase08f/multimodal-composer.png",
+  });
+  await page.screenshot({
+    path: "test-results/phase08f/multiple-previews.png",
+  });
+  await page.getByRole("button", { name: "Remove dropped.png" }).click();
+  const draft = page.getByRole("textbox", { name: "Message ELFI CHAT" });
+  await draft.evaluate(
+    (element, bytes) => {
+      const transfer = new DataTransfer();
+      transfer.items.add(
+        new File([new Uint8Array(bytes)], "pasted.png", { type: "image/png" }),
+      );
+      element.dispatchEvent(
+        new ClipboardEvent("paste", {
+          bubbles: true,
+          cancelable: true,
+          clipboardData: transfer,
+        }),
+      );
+    },
+    [...png],
+  );
+  await expect(
+    page.getByRole("button", { name: "View pasted.png" }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Remove pasted.png" }).click();
+  await page.screenshot({ path: "test-results/phase08f/image-preview.png" });
+  await page.locator('input[type="file"]').setInputFiles({
+    name: "invalid.svg",
+    mimeType: "image/svg+xml",
+    buffer: Buffer.from("<svg/>"),
+  });
+  await expect(composer.getByRole("alert")).toContainText(
+    "Choose a JPEG or PNG",
+  );
+  await page.screenshot({ path: "test-results/phase08f/validation.png" });
+  await page.setViewportSize({ width: 320, height: 568 });
+  await draft.fill("Line one\nLine two\nLine three\nLine four\nLine five");
+  await expect(composer).toBeInViewport({ ratio: 1 });
+  expect(await page.evaluate(() => document.documentElement.scrollHeight)).toBe(
+    568,
+  );
+  await page.screenshot({
+    path: "test-results/phase08f/short-mobile-draft.png",
+  });
+  await draft.clear();
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.setViewportSize({ width: 390, height: 820 });
+  await page.screenshot({ path: "test-results/phase08f/mobile-dark.png" });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(
+    390,
+  );
+  expect(generationPosts).toBe(0);
+  await draft.fill("Describe the image fixture");
+  const admission = page.waitForRequest("**/v1/runs");
+  await page.getByRole("button", { name: "Send message" }).click();
+  expect((await admission).postDataJSON()).toMatchObject({
+    modelId: "sensenova-6.9-flash",
+  });
+  await page.getByRole("button", { name: /^Model:/ }).click();
+  const preference = page.waitForResponse((response) =>
+    response.url().endsWith("/v1/models/preference"),
+  );
+  await page
+    .getByRole("menuitemradio", {
+      name: "SenseNova 6.8 Flash Lite",
+      exact: true,
+    })
+    .click();
+  expect((await preference).status()).toBe(204);
+  await expect(page.getByText("Image fixture received.")).toBeVisible({
+    timeout: 45_000,
+  });
+  await page.screenshot({
+    path: "test-results/phase08f/multimodal-fixture.png",
+  });
+  await page.reload();
+  await expect(
+    page
+      .locator(".message-assistant")
+      .getByText("SenseNova 6.9 Flash", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "View fixture.png" }),
+  ).toBeVisible();
+  const restoredImage = await page
+    .getByRole("button", { name: "View fixture.png" })
+    .boundingBox();
+  const restoredPrompt = await page
+    .locator(".user-content")
+    .last()
+    .boundingBox();
+  expect(restoredImage).not.toBeNull();
+  expect(restoredPrompt).not.toBeNull();
+  expect((restoredImage?.x ?? 0) + (restoredImage?.width ?? 0)).toBeCloseTo(
+    (restoredPrompt?.x ?? 0) + (restoredPrompt?.width ?? 0),
+    0,
+  );
+  await page.screenshot({ path: "test-results/phase08f/restored.png" });
+  await page.getByRole("button", { name: "View fixture.png" }).click();
+  await expect(page.getByRole("dialog", { name: "fixture.png" })).toBeVisible();
+  await page.screenshot({ path: "test-results/phase08f/restored-viewer.png" });
+  await page.keyboard.press("Escape");
+  await expect(
+    page.getByRole("button", { name: "View fixture.png" }),
+  ).toBeFocused();
+  expect(generationPosts).toBe(1);
+});
+
+test("switches models without admission, restores preferences and attributes mixed responses", async ({
+  page,
+  playwright,
+}) => {
+  const login = (email: string) =>
+    page.request.post("/v1/auth/login", { headers, data: { email, password } });
+  expect((await login("modeling@example.test")).status()).toBe(200);
+  await page.goto("/app");
+  await page.getByRole("button", { name: /Reasoning effort:/ }).click();
+  await page.screenshot({
+    path: "test-results/phase08f/flash-lite-reasoning.png",
+  });
+  await page
+    .getByRole("menuitemradio", { name: "Medium", exact: true })
+    .click();
+  const draft = page.getByRole("textbox", { name: "Message ELFI CHAT" });
+  await draft.fill("Model fixture first");
+  await page.getByRole("button", { name: "Send message" }).click();
+  await expect(
+    page.getByText("Fixture answer from sensenova-6.8-flash-lite."),
+  ).toBeVisible();
+  await draft.fill("Model fixture follow-up");
+  const modelButton = page.getByRole("button", { name: /^Model:/ });
+  await modelButton.click();
+  await page.screenshot({ path: "test-results/phase08f/model-light.png" });
+  await page.keyboard.press("Escape");
+  await expect(modelButton).toBeFocused();
+  await page.emulateMedia({ colorScheme: "dark" });
+  await modelButton.click();
+  await page.screenshot({ path: "test-results/phase08f/model-dark.png" });
+  await page.setViewportSize({ width: 390, height: 820 });
+  await page.keyboard.press("Escape");
+  await expect(
+    modelButton.getByText("6.8 Flash Lite", { exact: true }),
+  ).toBeVisible();
+  await modelButton.click();
+  await page.screenshot({ path: "test-results/phase08f/model-mobile.png" });
+  const saved = page.waitForResponse((response) =>
+    response.url().endsWith("/v1/models/preference"),
+  );
+  await page
+    .getByRole("menuitemradio", { name: "SenseNova 6.9 Flash", exact: true })
+    .click();
+  expect((await saved).status()).toBe(204);
+  await expect(draft).toHaveValue("Model fixture follow-up");
+  await expect(page.getByText("Reasoning changed to high.")).toBeVisible();
+  await page.getByRole("button", { name: "Reasoning effort: High" }).click();
+  await expect(page.getByRole("menuitemradio")).toHaveCount(4);
+  await page.screenshot({ path: "test-results/phase08f/flash-reasoning.png" });
+  await page.getByRole("menuitemradio", { name: "Instant" }).click();
+  await expect(page.getByText("Reasoning changed to high.")).toHaveCount(0);
+  await page.getByRole("button", { name: "Send message" }).click();
+  await expect(
+    page.getByText("Fixture answer from sensenova-6.9-flash."),
+  ).toBeVisible();
+  const details = page.locator(".message-assistant").last().locator("details");
+  await details.getByText("Response details").click();
+  await expect(details.getByText("20 total tokens")).toBeVisible();
+  await expect(
+    details.getByText("4 reasoning tokens included in output"),
+  ).toBeVisible();
+  await expect(
+    page
+      .locator(".message-assistant")
+      .getByText("SenseNova 6.9 Flash", { exact: true }),
+  ).toBeVisible();
+  await page.setViewportSize({ width: 1366, height: 960 });
+  await page.screenshot({
+    path: "test-results/phase08f/mixed-attribution.png",
+  });
+  await page.reload();
+  await expect(
+    page.getByRole("button", { name: "Model: SenseNova 6.9 Flash" }),
+  ).toBeVisible();
+  await expect(
+    page.getByText("Fixture answer from sensenova-6.8-flash-lite."),
+  ).toBeVisible();
+  await expect(
+    page.getByText("Fixture answer from sensenova-6.9-flash."),
+  ).toBeVisible();
+  const foreign = await playwright.request.newContext({ baseURL: origin });
+  try {
+    expect(
+      (
+        await foreign.post("/v1/auth/login", {
+          headers,
+          data: { email: "forking@example.test", password },
+        })
+      ).status(),
+    ).toBe(200);
+    const catalog = await (await foreign.get("/v1/models")).json();
+    expect(
+      catalog.data.models.every(
+        (item: { preferred?: boolean }) => !item.preferred,
+      ),
+    ).toBe(true);
+  } finally {
+    await foreign.dispose();
+  }
 });

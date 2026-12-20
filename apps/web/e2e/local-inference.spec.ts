@@ -115,9 +115,10 @@ test("a reasoning change during streaming applies only to the next submission", 
 
 for (const { name, width, height, theme } of [
   { name: "desktop", width: 1280, height: 720, theme: "light" },
+  { name: "desktop", width: 1280, height: 720, theme: "dark" },
   { name: "mobile", width: 390, height: 640, theme: "dark" },
 ] as const) {
-  test(`restored history keeps the ${name} workspace within the viewport`, async ({
+  test(`restored history keeps the ${name} ${theme} workspace within the viewport`, async ({
     page,
   }) => {
     const id = randomUUID();
@@ -201,12 +202,34 @@ for (const { name, width, height, theme } of [
       dimensions.transcript.client,
     );
     const transcript = page.locator(".transcript-scroll");
+    if (name === "desktop") {
+      const scrollbar = await transcript.evaluate((el) => ({
+        width: getComputedStyle(el, "::-webkit-scrollbar").width,
+        track: getComputedStyle(el, "::-webkit-scrollbar-track")
+          .backgroundColor,
+        buttons: getComputedStyle(el, "::-webkit-scrollbar-button").display,
+      }));
+      expect(scrollbar).toEqual({
+        width: "6px",
+        track: "rgba(0, 0, 0, 0)",
+        buttons: "none",
+      });
+    }
     await transcript.evaluate((el) => {
       el.scrollTop = 0;
     });
     await expect.poll(() => transcript.evaluate((el) => el.scrollTop)).toBe(0);
     await transcript.hover();
+    await transcript.evaluate((el) => {
+      el.setAttribute("data-wheel-settled", "false");
+      el.addEventListener(
+        "scrollend",
+        () => el.setAttribute("data-wheel-settled", "true"),
+        { once: true },
+      );
+    });
     await page.mouse.wheel(0, 250);
+    await expect(transcript).toHaveAttribute("data-wheel-settled", "true");
     await expect
       .poll(() => transcript.evaluate((el) => el.scrollTop))
       .toBeGreaterThan(0);
@@ -251,8 +274,16 @@ for (const { name, width, height, theme } of [
       await expect(page.locator(".composer-wrap")).toBeInViewport({ ratio: 1 });
       await page.getByRole("button", { name: "Expand sidebar" }).click();
     }
+    const beforeKeyboardScroll = await transcript.evaluate(
+      (el) => el.scrollTop,
+    );
+    await transcript.focus();
+    await page.keyboard.press("PageDown");
+    await expect
+      .poll(() => transcript.evaluate((el) => el.scrollTop))
+      .toBeGreaterThan(beforeKeyboardScroll);
     await page.screenshot({
-      path: `test-results/elfi-contained-workspace-${name}.png`,
+      path: `test-results/phase08f/scrollbars-${name}-${theme}.png`,
     });
   });
 }
@@ -589,6 +620,7 @@ test("thinking lattice follows actual fixture lifecycle in light, dark, and mobi
   activeResponse?.end(
     `data: ${JSON.stringify({ version: 1, type: "run.completed", runId: "fixture-run", sequence: 3 })}\n\n`,
   );
+  await page.getByText("Response details", { exact: true }).last().click();
   await expect(page.getByText(/Total response/)).toBeVisible();
   await page.screenshot({
     path: "test-results/elfi-timed-completed-fixture.png",
@@ -661,7 +693,7 @@ test("local request rejection keeps the draft and shows a safe error", async ({
   await draft.fill("Keep this fixture draft");
   await page.getByRole("button", { name: "Send message" }).click();
   await expect(page.locator(".chat-error")).toContainText(
-    "Local request allowance used. Try again in 1 min 15 sec. Your draft was kept.",
+    "Local request allowance used. Try again in 1m 15s. Your draft was kept.",
   );
   await expect(draft).toHaveValue("Keep this fixture draft");
   await expect(page.getByText("fixture only")).toHaveCount(0);
@@ -682,11 +714,14 @@ test("Stop preserves fixture output and releases the local stream", async ({
     .fill("Fixture stop question");
   await page.getByRole("button", { name: "Send message" }).click();
   await expect(page.getByText("Fixture partial answer")).toBeVisible();
+  const copy = page.getByRole("button", { name: "Copy response" });
+  await expect(copy).toHaveCount(0);
   await page.getByRole("button", { name: "Stop response" }).click();
   await expect(
     page.locator(".lattice-label", { hasText: "Generation stopped after" }),
   ).toBeVisible();
   await expect(page.getByText("Fixture partial answer")).toBeVisible();
+  await expect(copy).toBeVisible();
   await page.screenshot({
     path: "test-results/elfi-thinking-interrupted-fixture.png",
     fullPage: true,
@@ -695,6 +730,230 @@ test("Stop preserves fixture output and releases the local stream", async ({
     0,
   );
   activeResponse?.end();
+});
+
+test("assistant response actions preserve restored Markdown across desktop and mobile themes", async ({
+  context,
+  page,
+}) => {
+  const id = randomUUID();
+  const content = [
+    "### Notes de développement",
+    "",
+    "Voir la [documentation](https://example.com).",
+    "",
+    "| Langage | Exemple |",
+    "| --- | --- |",
+    "| TypeScript | Valeur |",
+    "",
+    "```ts",
+    "const total = 42;",
+    "```",
+    "",
+    "```sh",
+    "echo 42",
+    "```",
+    "",
+  ].join("\n");
+  saved.set(id, {
+    id,
+    title: "Clipboard fixture",
+    lastActivityAt: new Date().toISOString(),
+    messages: [
+      {
+        id: randomUUID(),
+        sequence: 1,
+        role: "assistant",
+        content,
+        status: "completed",
+        usage: { inputTokens: 11 },
+      },
+    ],
+  });
+  await context.grantPermissions(["clipboard-read", "clipboard-write"], {
+    origin,
+  });
+  await page.setViewportSize({ width: 1366, height: 860 });
+  await page.emulateMedia({ colorScheme: "light", reducedMotion: "reduce" });
+  await page.goto("/");
+  await page.getByRole("button", { name: "Clipboard fixture" }).click();
+  await expect(page.getByRole("table")).toBeVisible();
+  const copy = page.getByRole("button", { name: "Copy response" });
+  await expect(copy).toBeVisible();
+  // Edge on Windows can translate LF to CRLF in the system clipboard.
+  const readClipboard = () =>
+    page.evaluate(async () =>
+      (await navigator.clipboard.readText()).replaceAll("\r\n", "\n"),
+    );
+
+  const requestsBefore = fixtureRequests.length;
+  const fixtureBefore = JSON.stringify(saved.get(id));
+  const actions = copy.locator("..");
+  await page.screenshot({ path: "test-results/phase08f/copy-light.png" });
+  const bounds = await copy.boundingBox();
+  expect(bounds?.width).toBe(32);
+  expect(bounds?.height).toBe(32);
+  const toolbarBounds = await actions.boundingBox();
+  await page.clock.install();
+  await page.locator(".code-block pre").last().focus();
+  await page.keyboard.press("Tab");
+  await expect(copy).toBeFocused();
+  await expect(copy).toHaveCSS("outline-style", "solid");
+  await page.keyboard.press("Enter");
+  await expect(actions.getByRole("status")).toHaveText("Copied");
+  expect(await actions.boundingBox()).toEqual(toolbarBounds);
+  expect(await readClipboard()).toBe(content);
+  await page.screenshot({ path: "test-results/phase08f/copy-feedback.png" });
+  await page.clock.runFor(2000);
+  await expect(actions.getByRole("status")).toHaveText("");
+
+  await page.getByRole("button", { name: "Copy code" }).first().click();
+  await expect.poll(readClipboard).toBe("const total = 42;");
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.screenshot({ path: "test-results/phase08f/copy-dark.png" });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(copy).toHaveCSS("width", "44px");
+  await expect(copy).toHaveCSS("height", "44px");
+  await copy.focus();
+  await page.keyboard.press("Space");
+  await expect(actions.getByRole("status")).toHaveText("Copied");
+  expect(await readClipboard()).toBe(content);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(
+    390,
+  );
+  await page.screenshot({ path: "test-results/phase08f/copy-mobile.png" });
+  expect(
+    fixtureRequests.slice(requestsBefore).filter((r) => !r.startsWith("GET ")),
+  ).toEqual([]);
+  expect(JSON.stringify(saved.get(id))).toBe(fixtureBefore);
+
+  await page.reload();
+  await expect(copy).toBeVisible();
+  expect(JSON.stringify(saved.get(id))).toBe(fixtureBefore);
+});
+
+test("transcript follows growth, keeps a reader's position, and resumes from the floating action", async ({
+  page,
+}) => {
+  const id = randomUUID();
+  saved.set(id, {
+    id,
+    title: "Smart-scroll fixture",
+    lastActivityAt: new Date().toISOString(),
+    messages: [
+      {
+        id: randomUUID(),
+        sequence: 1,
+        role: "user",
+        content: "Historical question",
+        status: "completed",
+      },
+      {
+        id: randomUUID(),
+        sequence: 2,
+        role: "assistant",
+        status: "completed",
+        content:
+          Array.from(
+            { length: 55 },
+            (_, i) => `Paragraph ${i + 1}. Reading the older message.\n\n`,
+          ).join("") + "\n```ts\nconst a = 1;\n```\n",
+      },
+    ],
+  });
+  await page.setViewportSize({ width: 1366, height: 860 });
+  await page.goto("/");
+  await page.getByRole("button", { name: "Smart-scroll fixture" }).click();
+  const transcript = page.getByRole("region", {
+    name: "Conversation transcript",
+  });
+  const jump = page.getByRole("button", { name: "Scroll to bottom" });
+  const position = () => transcript.evaluate((el) => el.scrollTop);
+  const distance = () =>
+    transcript.evaluate(
+      (el) => el.scrollHeight - el.clientHeight - el.scrollTop,
+    );
+  await expect.poll(distance).toBeLessThan(2);
+  await expect(jump).toHaveCount(0);
+
+  const draft = page.getByRole("textbox", { name: "Message ELFI CHAT" });
+  await draft.fill("Scroll while streaming");
+  await page.getByRole("button", { name: "Send message" }).click();
+  await expect(page.getByText("Fixture partial answer")).toBeVisible();
+  const stream = activeResponse;
+  if (!stream) throw new Error("Fixture stream not available");
+  const delta = (sequence: number, content: string) =>
+    stream.write(
+      `data: ${JSON.stringify({ version: 1, type: "message.delta", runId: "fixture-run", sequence, content })}\n\n`,
+    );
+  delta(
+    3,
+    "\n\n" +
+      Array.from({ length: 20 }, () => "Streaming paragraph.\n\n").join(""),
+  );
+  await expect(
+    page.getByText("Streaming paragraph.", { exact: true }),
+  ).toHaveCount(20);
+  await expect.poll(distance).toBeLessThan(2);
+
+  await transcript.focus();
+  await page.keyboard.press("Home");
+  await expect(jump).toBeVisible();
+  await expect.poll(position).toBe(0);
+  delta(
+    4,
+    "\n\nAnswer grows while the reader stays above.\n\n| A | B |\n| - | - |\n| 1 | 2 |",
+  );
+  await expect(
+    page.getByText("Answer grows while the reader stays above."),
+  ).toBeAttached();
+  expect(await position()).toBe(0);
+  await page.screenshot({
+    path: "test-results/phase08b/transcript-desktop.png",
+  });
+  const bounds = await jump.boundingBox();
+  expect(bounds?.width).toBe(44);
+  expect(bounds?.height).toBe(44);
+  const composer = page.locator(".composer-wrap");
+  const composerBox = await composer.boundingBox();
+  if (!bounds || !composerBox)
+    throw new Error("Expected the jump and composer bounds");
+  expect(bounds.y + bounds.height).toBeLessThanOrEqual(composerBox.y);
+
+  await jump.focus();
+  await page.keyboard.press("Enter");
+  await expect(jump).toHaveCount(0);
+  await expect(transcript).toBeFocused();
+  await expect.poll(distance).toBeLessThan(2);
+  delta(5, "\n\nFinal streamed paragraph.");
+  await expect(page.getByText("Final streamed paragraph.")).toBeVisible();
+  await expect.poll(distance).toBeLessThan(2);
+
+  stream.end(
+    `data: ${JSON.stringify({ version: 1, type: "run.completed", runId: "fixture-run", sequence: 6 })}\n\n`,
+  );
+  await draft.fill(
+    Array.from({ length: 12 }, () => "Multiline draft").join("\n"),
+  );
+  for (const colorScheme of ["light", "dark"] as const) {
+    await page.emulateMedia({ colorScheme, reducedMotion: "reduce" });
+    await page.setViewportSize({ width: 390, height: 820 });
+    await transcript.focus();
+    await page.keyboard.press("Home");
+    await expect(jump).toBeVisible();
+    await expect(jump).toHaveCSS("transition-property", "none");
+    await expect(composer).toBeInViewport({ ratio: 1 });
+    expect(
+      await page.evaluate(() => document.documentElement.scrollHeight),
+    ).toBe(820);
+    await page.screenshot({
+      path: `test-results/phase08b/transcript-mobile-${colorScheme}.png`,
+    });
+    await transcript.focus();
+    await page.keyboard.press("End");
+    await expect(jump).toHaveCount(0);
+    await expect.poll(distance).toBeLessThan(2);
+  }
 });
 
 test("protected conversation history restores after reload without another generation", async ({
@@ -736,6 +995,7 @@ test("protected conversation history restores after reload without another gener
   });
   await page.locator(".mobile-close").click();
   await expect(page.getByText("Fixture partial answer")).toBeVisible();
+  await page.getByText("Response details", { exact: true }).last().click();
   await expect(page.getByText("4 input tokens")).toBeVisible();
   expect(
     fixtureRequests.filter((item) => item === "POST /local/runs"),

@@ -5,9 +5,13 @@ import { useEffect, useId, useRef, useState } from "react";
 export function AccountMenu({
   email,
   onLogout,
+  systemAppearance,
+  onSystemAppearance,
 }: {
   email: string;
   onLogout: () => void;
+  systemAppearance: boolean;
+  onSystemAppearance: () => void;
 }) {
   const [open, setOpen] = useState(false);
   const id = useId();
@@ -67,6 +71,18 @@ export function AccountMenu({
           <p className="account-label">Signed in as</p>
           <p className="account-email">{email}</p>
         </div>
+        <button
+          type="button"
+          className="system-appearance"
+          aria-pressed={systemAppearance}
+          onClick={() => {
+            onSystemAppearance();
+            setOpen(false);
+            trigger.current?.focus();
+          }}
+        >
+          System appearance
+        </button>
         <button type="button" className="account-signout" onClick={onLogout}>
           <svg
             width="17"

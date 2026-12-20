@@ -12,6 +12,44 @@ import { configuredExecution } from "../infrastructure/auth-config.js";
 import { compromisedPasswordDigests } from "./compromised-passwords.js";
 
 describe("authentication policies", () => {
+  it("requires an explicit restricted development loopback for the daily override", () => {
+    const production = {
+      NODE_ENV: "production",
+      ELFI_AUTH_PAID_INFERENCE: "true",
+      ELFI_AUTH_DAILY_CEILING: "5",
+      SENSENOVA_API_KEY: "fixture-key",
+      SENSENOVA_MODEL: "sensenova-6.8-flash-lite",
+      SENSENOVA_REGION: "international",
+    };
+    expect(configuredExecution(production)?.dailyLimit).toBe(5);
+    const pilot = {
+      ...production,
+      NODE_ENV: "development",
+      HOST: "127.0.0.1",
+      WEB_ORIGIN: "http://127.0.0.1:3000",
+      ELFI_AUTH_HTTP_LOOPBACK: "true",
+      ELFI_AUTH_REGISTRATION: "false",
+      ELFI_AUTH_PILOT_NO_DAILY_LIMIT: "true",
+    };
+    expect(configuredExecution(pilot, true)?.dailyLimit).toBeNull();
+    expect(() => configuredExecution(pilot)).toThrow("controlled loopback");
+    expect(() =>
+      configuredExecution({ ...pilot, NODE_ENV: "production" }, true),
+    ).toThrow("controlled loopback");
+    expect(() =>
+      configuredExecution({ ...pilot, HOST: "0.0.0.0" }, true),
+    ).toThrow("controlled loopback");
+    expect(() =>
+      configuredExecution({ ...pilot, ELFI_AUTH_REGISTRATION: "true" }, true),
+    ).toThrow("controlled loopback");
+    expect(() =>
+      configuredExecution(
+        { ...pilot, ELFI_AUTH_PILOT_NO_DAILY_LIMIT: "yes" },
+        true,
+      ),
+    ).toThrow("must be true or false");
+  });
+
   it("validates normalized Unicode passwords and rejected common passwords", () => {
     expect(passwordInput("e\u0301".repeat(15))).toBe("é".repeat(15));
     expect(() => passwordInput("🟠".repeat(14))).toThrow();

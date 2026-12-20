@@ -11,7 +11,7 @@ interface Entry {
 /** Process-local guard only. Durable, owner-scoped enforcement belongs to later phases. */
 export class LocalAdmission implements RunAdmission {
   private readonly entries = new Map<string, Entry>();
-  private readonly quotas = new Map<string, number[]>();
+  private readonly quotas = new Map<string, { at: number }[]>();
   private active = 0;
 
   constructor(
@@ -23,7 +23,11 @@ export class LocalAdmission implements RunAdmission {
     return this.active;
   }
 
-  reserve(principal: string, key: string, fingerprint: string): () => void {
+  reserve(
+    principal: string,
+    key: string,
+    fingerprint: string,
+  ): (accepted?: boolean) => void {
     const now = this.now();
     this.prune(now);
     const scope = JSON.stringify([principal, key]);
@@ -38,7 +42,7 @@ export class LocalAdmission implements RunAdmission {
     if (this.active >= this.limits.maxConcurrent)
       throw new GenerationError("CONCURRENCY_LIMIT");
     const requests = this.quotas.get(principal) ?? [];
-    const oldest = requests[0];
+    const oldest = requests[0]?.at;
     if (
       requests.length >= this.limits.maxRequestsPerWindow &&
       oldest !== undefined
@@ -54,23 +58,31 @@ export class LocalAdmission implements RunAdmission {
     ) {
       throw new GenerationError("CAPACITY_EXCEEDED");
     }
-    this.entries.set(scope, {
+    const entry = {
       fingerprint,
       expiresAt: now + this.limits.idempotencyTtlMs,
       active: true,
-    });
-    requests.push(now);
+    };
+    this.entries.set(scope, entry);
+    const charge = { at: now };
+    requests.push(charge);
     this.quotas.set(principal, requests);
     this.active++;
     let released = false;
-    return () => {
-      if (released) return;
-      released = true;
-      this.active--;
-      const entry = this.entries.get(scope);
-      if (entry) {
+    return (accepted = true) => {
+      if (!released) {
+        released = true;
+        this.active--;
         entry.active = false;
         entry.expiresAt = this.now() + this.limits.idempotencyTtlMs;
+      }
+      if (!accepted) {
+        if (this.entries.get(scope) === entry) this.entries.delete(scope);
+        const retained = this.quotas
+          .get(principal)
+          ?.filter((item) => item !== charge);
+        if (retained?.length) this.quotas.set(principal, retained);
+        else this.quotas.delete(principal);
       }
     };
   }
@@ -81,7 +93,7 @@ export class LocalAdmission implements RunAdmission {
     }
     for (const [principal, requests] of this.quotas) {
       const recent = requests.filter(
-        (time) => time > now - this.limits.quotaWindowMs,
+        ({ at }) => at > now - this.limits.quotaWindowMs,
       );
       if (recent.length) this.quotas.set(principal, recent);
       else this.quotas.delete(principal);

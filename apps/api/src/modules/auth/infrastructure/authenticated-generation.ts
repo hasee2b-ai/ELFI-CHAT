@@ -10,11 +10,12 @@ import type {
   ModelCatalog,
 } from "../../generation/application/contracts.js";
 import { GenerationError } from "../../generation/application/generation-error.js";
-import {
-  localGenerationLimits,
-  localReasoningDeadlines,
-} from "../../generation/application/local-resource-policy.js";
+import { localGenerationLimits } from "../../generation/application/local-resource-policy.js";
 import { LocalAdmission } from "../../generation/infrastructure/local-admission.js";
+import {
+  countAuthenticatedAdmissions,
+  rollingAdmissions,
+} from "../../conversations/infrastructure/generation-admissions.js";
 
 const realm = "authenticated";
 const active = ["PENDING", "RUNNING", "CANCELLING"] as const;
@@ -36,16 +37,33 @@ export class AuthenticatedGeneration {
     databaseUrl: string,
     provider: AIProvider,
     catalog: ModelCatalog,
-    private readonly dailyLimit: number,
+    private readonly dailyLimit: number | null,
     private readonly allowedPrincipalId?: string,
   ) {
+    if (dailyLimit === null && !allowedPrincipalId)
+      throw new Error("The daily override requires a restricted principal");
     this.engine = new GenerationEngine(
       provider,
       catalog,
       new LocalAdmission(this.limits),
       this.limits,
-      undefined,
-      localReasoningDeadlines,
+      {
+        record(entry) {
+          if (entry.status !== "running" && entry.status !== "cancelling") {
+            const output = JSON.stringify({
+              event: "generation_diagnostic",
+              ...entry,
+            });
+            if (
+              entry.failureCode ||
+              entry.cancellationSource ||
+              entry.persistence === "failed"
+            )
+              console.warn(output);
+            else console.info(output);
+          }
+        },
+      },
     );
     this.lease = new PrincipalLease(
       databaseUrl,
@@ -63,6 +81,7 @@ export class AuthenticatedGeneration {
       repository,
       this.engine,
       this.limits,
+      true,
     );
   }
 
@@ -152,12 +171,7 @@ export class AuthenticatedGeneration {
       throw new GenerationError("GENERATION_UNAVAILABLE");
     const now = new Date();
     const rollingStart = new Date(now.getTime() - 60 * 60_000);
-    const earliest = await tx.generationRun.findMany({
-      where: { ownerId: owner, acceptedAt: { gt: rollingStart } },
-      orderBy: { acceptedAt: "asc" },
-      take: 10,
-      select: { acceptedAt: true },
-    });
+    const earliest = await rollingAdmissions(tx, owner, rollingStart);
     if (earliest.length >= 10 && earliest[0])
       throw new GenerationError(
         "QUOTA_EXCEEDED",
@@ -169,14 +183,10 @@ export class AuthenticatedGeneration {
           ),
         ),
       );
+    if (this.dailyLimit === null) return;
     const day = new Date(now);
     day.setUTCHours(0, 0, 0, 0);
-    const daily = await tx.generationRun.count({
-      where: {
-        owner: { kind: "AUTHENTICATED_USER" },
-        acceptedAt: { gte: day },
-      },
-    });
+    const daily = await countAuthenticatedAdmissions(tx, day);
     if (daily >= this.dailyLimit)
       throw new GenerationError(
         "QUOTA_EXCEEDED",
@@ -200,12 +210,12 @@ export class AuthenticatedGeneration {
 
   cancel(ownerId: string, runId: string): void {
     const entry = this.runs.get(runId);
-    if (entry?.ownerId === ownerId) entry.run.cancel();
+    if (entry?.ownerId === ownerId) entry.run.cancel("client_request");
   }
 
   revokeSessions(ids: string[]): void {
     for (const entry of this.runs.values())
-      if (ids.includes(entry.sessionId)) entry.run.cancel();
+      if (ids.includes(entry.sessionId)) entry.run.cancel("session_invalid");
   }
 
   async close(): Promise<void> {

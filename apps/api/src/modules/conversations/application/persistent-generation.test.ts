@@ -72,6 +72,9 @@ function harness(
     async completedContext() {
       return options.history ?? [];
     },
+    async regenerationTarget() {
+      return null;
+    },
     async findIdempotency() {
       return options.existingHash
         ? { requestHash: options.existingHash }
@@ -194,6 +197,28 @@ describe("persistent generation coordinator", () => {
     expect(legacy.efforts).not.toHaveBeenCalled();
   });
 
+  it("rejects reuse of a saved idempotency key with a different allowed model", async () => {
+    const existingHash = createHash("sha256")
+      .update(
+        JSON.stringify([null, "sensenova-6.8-flash-lite", "question", "high"]),
+      )
+      .digest("hex");
+    const app = harness({ reasoning: true, existingHash });
+    await expect(
+      app.service.begin(
+        {
+          modelId: "sensenova-6.9-flash",
+          text: "question",
+          reasoningEffort: "high",
+        },
+        ownerId,
+        "fixture_model_key",
+      ),
+    ).rejects.toMatchObject({ code: "IDEMPOTENCY_CONFLICT" });
+    expect(app.accept).not.toHaveBeenCalled();
+    expect(app.calls).not.toHaveBeenCalled();
+  });
+
   it.each([
     [true, "max", "UNSUPPORTED_CAPABILITY"],
     [false, "high", "UNSUPPORTED_CAPABILITY"],
@@ -274,6 +299,19 @@ describe("persistent generation coordinator", () => {
     ).rejects.toMatchObject({ code: "STORAGE_UNAVAILABLE" });
     expect(app.calls).not.toHaveBeenCalled();
     expect(app.engine.activeCount).toBe(0);
+    app.accept.mockResolvedValueOnce({
+      conversationId,
+      userMessageId: randomUUID(),
+      assistantMessageId: randomUUID(),
+    });
+    const retry = await app.service.begin(
+      { modelId: "fixture", text: "question" },
+      ownerId,
+      "fixture_key_1234",
+    );
+    for await (const event of retry.session.events())
+      await retry.persistence.observe(event, retry.session.status);
+    expect(app.calls).toHaveBeenCalledOnce();
   });
 
   it("rejects duplicate keys and client-supplied histories before provider invocation", async () => {

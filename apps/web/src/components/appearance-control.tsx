@@ -12,10 +12,7 @@ export function AppearanceControl({
   onChange: (theme: Theme) => void;
 }) {
   const [systemDark, setSystemDark] = useState(false);
-  const [menuOpen, setMenuOpen] = useState(false);
   const toggleRef = useRef<HTMLButtonElement>(null);
-  const menuRef = useRef<HTMLDivElement>(null);
-  const optionsRef = useRef<HTMLButtonElement>(null);
   const transitioning = useRef(false);
   const [ready, setReady] = useState(false);
 
@@ -34,16 +31,6 @@ export function AppearanceControl({
       media.removeEventListener("change", update);
     };
   }, []);
-
-  useEffect(() => {
-    if (!menuOpen) return;
-    optionsRef.current?.focus();
-    const dismiss = (event: MouseEvent) => {
-      if (!menuRef.current?.contains(event.target as Node)) setMenuOpen(false);
-    };
-    document.addEventListener("pointerdown", dismiss);
-    return () => document.removeEventListener("pointerdown", dismiss);
-  }, [menuOpen]);
 
   const resolvedDark = theme === "dark" || (theme === "system" && systemDark);
 
@@ -101,14 +88,8 @@ export function AppearanceControl({
     }
   }
 
-  function choose(value: Theme) {
-    onChange(value);
-    setMenuOpen(false);
-    toggleRef.current?.focus();
-  }
-
   return (
-    <div className="appearance-control" ref={menuRef}>
+    <div className="appearance-control">
       <button
         ref={toggleRef}
         className="theme-toggle"
@@ -142,57 +123,6 @@ export function AppearanceControl({
           )}
         </span>
       </button>
-      <button
-        className="theme-options-button"
-        type="button"
-        aria-label="Appearance options"
-        aria-expanded={menuOpen}
-        aria-haspopup="menu"
-        onClick={() => setMenuOpen((open) => !open)}
-      >
-        <svg
-          viewBox="0 0 16 16"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="1.5"
-          aria-hidden="true"
-        >
-          <path d="m4 6 4 4 4-4" />
-        </svg>
-      </button>
-      {menuOpen && (
-        <div className="theme-menu" role="menu" aria-label="Appearance">
-          {(["system", "light", "dark"] as const).map((value, index) => (
-            <button
-              key={value}
-              ref={index === 0 ? optionsRef : undefined}
-              type="button"
-              role="menuitemradio"
-              aria-checked={theme === value}
-              onClick={() => choose(value)}
-              onKeyDown={(event) => {
-                if (event.key === "Escape") {
-                  setMenuOpen(false);
-                  toggleRef.current?.focus();
-                }
-                if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-                  event.preventDefault();
-                  const items =
-                    menuRef.current?.querySelectorAll<HTMLButtonElement>(
-                      "[role=menuitemradio]",
-                    );
-                  items?.[
-                    (index + (event.key === "ArrowDown" ? 1 : 2)) % 3
-                  ]?.focus();
-                }
-              }}
-            >
-              {value[0].toUpperCase() + value.slice(1)}
-              {theme === value && <span aria-hidden="true">✓</span>}
-            </button>
-          ))}
-        </div>
-      )}
     </div>
   );
 }

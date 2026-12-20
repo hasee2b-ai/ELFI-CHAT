@@ -9,7 +9,9 @@ export function authBoundary(origin: string) {
       request.method !== "POST" ||
       request.headers.origin !== origin ||
       request.headers["x-elfi-request"] !== "1" ||
-      !request.is("application/json")
+      !(request.path === "/attachments"
+        ? request.is("application/octet-stream")
+        : request.is("application/json"))
     )
       return next(
         new AuthError(

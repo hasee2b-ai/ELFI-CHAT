@@ -9,6 +9,13 @@ import { AppearanceControl } from "./appearance-control";
 import type { Theme } from "./appearance-control";
 import { authenticatedFetch } from "../features/auth/client";
 import { AccountMenu } from "../features/auth/account-menu";
+import { ConversationSearch } from "../features/chat/components/conversation-search";
+import {
+  ConversationActions,
+  ConversationIcon,
+} from "../features/chat/components/conversation-actions";
+import { manageConversation } from "../features/chat/services/conversation-management";
+import type { ConversationMutation } from "../features/chat/services/conversation-management";
 
 export function Brand({ compact = false }: { compact?: boolean }) {
   return (
@@ -52,34 +59,50 @@ export function WorkspaceShell({
   const [historyCursor, setHistoryCursor] = useState<string>();
   const [selectedConversationId, setSelectedConversationId] =
     useState<string>();
+  const [restoredTitle, setRestoredTitle] = useState<{
+    id: string;
+    title: string;
+  }>();
   const [generationBusy, setGenerationBusy] = useState(false);
   const menuButton = useRef<HTMLButtonElement>(null);
   const closeButton = useRef<HTMLButtonElement>(null);
   const drawer = useRef<HTMLElement>(null);
   const wasOpen = useRef(false);
   const focusComposerOnClose = useRef(false);
+  const historyEpoch = useRef(0);
+  const mutationPending = useRef(false);
 
   const refreshHistory = useCallback(async () => {
+    const epoch = ++historyEpoch.current;
     setHistoryState("loading");
     try {
       const page = await loadLocalConversations(undefined, historyFetch);
+      if (epoch !== historyEpoch.current) return;
       setConversations(page.items);
       setHistoryCursor(page.nextCursor);
       setHistoryState("ready");
     } catch {
-      setHistoryState("error");
+      if (epoch === historyEpoch.current) setHistoryState("error");
     }
   }, [historyFetch]);
   async function loadMoreHistory() {
     if (!historyCursor || historyState === "loading") return;
+    const epoch = ++historyEpoch.current;
     setHistoryState("loading");
     try {
       const page = await loadLocalConversations(historyCursor, historyFetch);
-      setConversations((current) => [...current, ...page.items]);
+      if (epoch !== historyEpoch.current) return;
+      setConversations((current) => {
+        const known = new Set(current.map((item) => item.id));
+        return [
+          ...current,
+          ...page.items.filter((item) => !known.has(item.id)),
+        ];
+      });
       setHistoryCursor(page.nextCursor);
       setHistoryState("ready");
     } catch {
-      setHistoryState("error");
+      if (epoch === historyEpoch.current) setHistoryState("error");
     }
   }
   const handleLocalReady = useCallback(() => {
@@ -93,6 +116,63 @@ export function WorkspaceShell({
       `?conversation=${encodeURIComponent(id)}`,
     );
   }, []);
+  const clearSelection = useCallback(() => {
+    setSelectedConversationId(undefined);
+    setRestoredTitle(undefined);
+    if (localEnabled)
+      window.history.replaceState(null, "", window.location.pathname);
+    setResetVersion((current) => current + 1);
+  }, [localEnabled]);
+  const handleMissingConversation = useCallback(() => {
+    clearSelection();
+    void refreshHistory();
+  }, [clearSelection, refreshHistory]);
+
+  async function mutateConversation(id: string, change: ConversationMutation) {
+    if (mutationPending.current)
+      throw new Error("Wait for the current change and try again.");
+    if (change === "delete" && generationBusy && selectedConversationId === id)
+      throw new Error(
+        "Stop the current response or wait for it to finish before deleting.",
+      );
+    mutationPending.current = true;
+    try {
+      const updated = await manageConversation(id, change);
+      historyEpoch.current++;
+      setConversations((items) =>
+        updated
+          ? items.map((item) => (item.id === id ? updated : item))
+          : items.filter((item) => item.id !== id),
+      );
+      if (updated) {
+        setRestoredTitle((current) =>
+          current?.id === id ? { id, title: updated.title } : current,
+        );
+      } else if (selectedConversationId === id) {
+        clearSelection();
+      }
+      // Rebuild the pagination cursor only when section membership changes.
+      const rebuildHistory =
+        !updated || (typeof change === "object" && "pinned" in change);
+      if (rebuildHistory) {
+        setHistoryCursor(undefined);
+        await refreshHistory();
+      } else {
+        setHistoryState("ready");
+      }
+      if (rebuildHistory) {
+        requestAnimationFrame(() => {
+          (updated
+            ? (document.getElementById(`conversation-actions-${id}`) ??
+              document.querySelector<HTMLElement>(".new-chat-button"))
+            : document.querySelector<HTMLElement>(".new-chat-button")
+          )?.focus();
+        });
+      }
+    } finally {
+      mutationPending.current = false;
+    }
+  }
 
   useEffect(() => {
     if (!localEnabled) return;
@@ -158,12 +238,17 @@ export function WorkspaceShell({
     const previousOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
     function handleKey(event: KeyboardEvent) {
+      if (
+        event.defaultPrevented ||
+        document.querySelector(".conversation-management-dialog[open]")
+      )
+        return;
       if (event.key === "Escape") {
         setNavigationOpen(false);
       }
       if (event.key !== "Tab") return;
       const controls = drawer.current?.querySelectorAll<HTMLElement>(
-        "button:not([disabled]), select:not([disabled])",
+        "button:not([disabled]):not([tabindex='-1']), select:not([disabled])",
       );
       if (!controls?.length) return;
       const first = controls[0];
@@ -189,10 +274,7 @@ export function WorkspaceShell({
   }
   function newChat() {
     if (generationBusy) return;
-    setSelectedConversationId(undefined);
-    if (localEnabled)
-      window.history.replaceState(null, "", window.location.pathname);
-    setResetVersion((current) => current + 1);
+    clearSelection();
     if (navigationOpen) {
       focusComposerOnClose.current = true;
       setNavigationOpen(false);
@@ -257,42 +339,93 @@ export function WorkspaceShell({
             <span aria-hidden="true">+</span>
             {(!collapsed || navigationOpen) && <span>New chat</span>}
           </button>
+          {authenticated && (
+            <ConversationSearch
+              disabled={generationBusy}
+              onSelect={selectConversation}
+            />
+          )}
           <div className="sidebar-section-label">Conversations</div>
           {(!collapsed || navigationOpen) && (
             <>
-              {historyState === "loading" ? (
+              {historyState === "loading" && !conversations.length ? (
                 <p role="status">Loading conversations…</p>
-              ) : historyState === "error" ? (
-                <p role="alert">Conversation history is unavailable.</p>
               ) : conversations.length ? (
                 <nav
                   aria-label="Saved conversations"
                   className="conversation-list"
                 >
-                  {conversations.map((conversation) => (
-                    <button
-                      key={conversation.id}
-                      type="button"
-                      className="conversation-link"
-                      aria-current={
-                        selectedConversationId === conversation.id
-                          ? "page"
-                          : undefined
-                      }
-                      disabled={generationBusy}
-                      title={
-                        generationBusy
-                          ? "Wait for the current response or stop it"
-                          : conversation.title
-                      }
-                      onClick={() => selectConversation(conversation.id)}
-                    >
-                      {conversation.title}
-                    </button>
-                  ))}
+                  {[true, false].map((pinned) => {
+                    const group = conversations.filter(
+                      (item) => Boolean(item.pinnedAt) === pinned,
+                    );
+                    if (!group.length) return null;
+                    return (
+                      <div key={String(pinned)} className="conversation-group">
+                        {pinned && (
+                          <h2 className="conversation-pinned-heading">
+                            Pinned
+                          </h2>
+                        )}
+                        {group
+                          .sort(
+                            (a, b) =>
+                              (b.pinnedAt ?? "").localeCompare(
+                                a.pinnedAt ?? "",
+                              ) ||
+                              b.lastActivityAt.localeCompare(
+                                a.lastActivityAt,
+                              ) ||
+                              b.id.localeCompare(a.id),
+                          )
+                          .map((conversation) => (
+                            <div
+                              className="conversation-row"
+                              key={conversation.id}
+                            >
+                              <button
+                                type="button"
+                                className="conversation-link"
+                                aria-current={
+                                  selectedConversationId === conversation.id
+                                    ? "page"
+                                    : undefined
+                                }
+                                disabled={generationBusy}
+                                title={
+                                  generationBusy
+                                    ? "Wait for the current response or stop it"
+                                    : conversation.title
+                                }
+                                onClick={() =>
+                                  selectConversation(conversation.id)
+                                }
+                              >
+                                {pinned && <ConversationIcon name="pin" />}
+                                <span>{conversation.title}</span>
+                              </button>
+                              {authenticated && (
+                                <ConversationActions
+                                  item={conversation}
+                                  onMutation={mutateConversation}
+                                />
+                              )}
+                            </div>
+                          ))}
+                      </div>
+                    );
+                  })}
                 </nav>
               ) : (
-                <p>No conversations yet.</p>
+                historyState !== "error" && <p>No conversations yet.</p>
+              )}
+              {historyState === "error" && (
+                <p role="alert">
+                  Conversation history is unavailable.{" "}
+                  <button type="button" onClick={() => void refreshHistory()}>
+                    Try again
+                  </button>
+                </p>
               )}
               {historyCursor && (
                 <button
@@ -310,7 +443,16 @@ export function WorkspaceShell({
           )}
         </div>
         <div className="sidebar-footer">
-          <span className="sidebar-footer-note">A quieter place to think.</span>
+          {!authenticated && (
+            <button
+              className="system-appearance"
+              type="button"
+              aria-pressed={theme === "system"}
+              onClick={() => chooseTheme("system")}
+            >
+              System appearance
+            </button>
+          )}
           <button
             className="icon-button collapse-button"
             type="button"
@@ -356,13 +498,22 @@ export function WorkspaceShell({
             </button>
             <span className="topbar-title">
               {conversations.find((item) => item.id === selectedConversationId)
-                ?.title ?? "New conversation"}
+                ?.title ??
+                (restoredTitle?.id === selectedConversationId
+                  ? restoredTitle?.title
+                  : undefined) ??
+                "New conversation"}
             </span>
           </div>
           <div className="auth-topbar-actions">
             <AppearanceControl theme={theme} onChange={chooseTheme} />
             {authenticated && accountEmail && onLogout && (
-              <AccountMenu email={accountEmail} onLogout={onLogout} />
+              <AccountMenu
+                email={accountEmail}
+                onLogout={onLogout}
+                systemAppearance={theme === "system"}
+                onSystemAppearance={() => chooseTheme("system")}
+              />
             )}
           </div>
         </header>
@@ -374,6 +525,8 @@ export function WorkspaceShell({
             busy={generationBusy}
             onReady={handleLocalReady}
             onAccepted={handleConversationAccepted}
+            onRestoredTitle={setRestoredTitle}
+            onMissing={handleMissingConversation}
             onBusyChange={setGenerationBusy}
             onGenerationSettled={() => {
               void refreshHistory();

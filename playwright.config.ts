@@ -1,6 +1,7 @@
 import { defineConfig, devices } from "@playwright/test";
 
 export default defineConfig({
+  outputDir: "test-results/standard",
   testDir: "./apps/web/e2e",
   testIgnore: ["local-inference.spec.ts", "authentication.spec.ts"],
   use: {

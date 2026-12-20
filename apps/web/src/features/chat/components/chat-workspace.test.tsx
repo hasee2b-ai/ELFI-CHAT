@@ -105,6 +105,38 @@ describe("chat workspace boundary", () => {
     await act(async () => finish?.());
   });
 
+  it("keeps showing Thinking until nonblank answer text arrives", async () => {
+    let emit: Parameters<ChatService["submit"]>[1] | undefined;
+    let finish: (() => void) | undefined;
+    const service: ChatService = {
+      submit: async (_text, onEvent) => {
+        emit = onEvent;
+        await new Promise<void>((resolve) => {
+          finish = resolve;
+        });
+      },
+    };
+    render(<ChatWorkspace service={service} resetVersion={0} />);
+    fireEvent.change(
+      screen.getByRole("textbox", { name: "Message ELFI CHAT" }),
+      {
+        target: { value: "Question" },
+      },
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+    act(() => emit?.({ type: "delta", messageId: "fixture", content: " \n" }));
+    expect(screen.getByText("Thinking")).toBeTruthy();
+    act(() =>
+      emit?.({ type: "delta", messageId: "fixture", content: "Answer" }),
+    );
+    expect(screen.queryByText("Thinking")).toBeNull();
+    expect(screen.getByText("Answer")).toBeTruthy();
+    await act(async () => {
+      emit?.({ type: "completed", messageId: "fixture" });
+      finish?.();
+    });
+  });
+
   it("shows Stop during an active fixture and keeps the partial answer", async () => {
     let observedSignal: AbortSignal | undefined;
     const service: ChatService = {

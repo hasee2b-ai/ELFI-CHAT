@@ -10,11 +10,26 @@ export interface GenerationTiming {
   readonly totalSeconds?: number;
 }
 
+export interface ChatImage {
+  id: string;
+  filename: string;
+}
+
 export type ChatMessage =
-  | { id: string; role: "user"; content: string; status: "completed" }
+  | {
+      id: string;
+      storedId?: string;
+      role: "user";
+      content: string;
+      status: "completed";
+      images?: ChatImage[];
+    }
   | {
       id: string;
       role: "assistant";
+      storedId?: string;
+      inherited?: boolean;
+      modelId?: string;
       content: string;
       status: MessageStatus;
       timing?: GenerationTiming;
@@ -24,6 +39,8 @@ export type ChatMessage =
         inputTokens?: number;
         outputTokens?: number;
         totalTokens?: number;
+        reasoningTokens?: number;
+        cachedTokens?: number;
       };
     };
 
@@ -46,6 +63,8 @@ export type ChatEvent =
       inputTokens?: number;
       outputTokens?: number;
       totalTokens?: number;
+      reasoningTokens?: number;
+      cachedTokens?: number;
     }
   | { type: "completed"; messageId: string }
   | { type: "interrupted" | "failed"; messageId: string; reason: string };
@@ -63,6 +82,9 @@ export interface ChatSubmitOptions {
   readonly modelId: string;
   readonly reasoningEffort?: ReasoningEffort;
   readonly conversationId?: string;
+  readonly regenerateAssistantId?: string;
+  readonly editUserMessageId?: string;
+  readonly attachmentIds?: readonly string[];
   readonly messages: readonly {
     readonly role: "user" | "assistant";
     readonly content: string;
@@ -71,6 +93,10 @@ export interface ChatSubmitOptions {
 }
 
 export interface ChatModel {
+  readonly imageInput?: boolean;
+  readonly description?: string;
+  readonly preferred?: boolean;
+  readonly liveVerified?: boolean;
   readonly id: string;
   readonly name: string;
   readonly preview: boolean;

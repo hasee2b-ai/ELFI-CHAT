@@ -10,7 +10,8 @@ describe("workspace shell", () => {
     expect(html).toContain('aria-label="Conversation navigation"');
     expect(html).toContain("No conversations yet.");
     expect(html).toContain('aria-label="Switch to dark mode"');
-    expect(html).toContain('aria-label="Appearance options"');
+    expect(html).not.toContain('aria-label="Appearance options"');
+    expect(html).toContain("System appearance");
     expect(html).toContain('aria-label="Send message" disabled=""');
     expect(html).toContain("AI responses aren&#x27;t available yet");
     expect(html).toContain("Make room for curiosity.");

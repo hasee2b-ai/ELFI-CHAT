@@ -3,6 +3,21 @@ import { parseGenerationLimits } from "../application/validation.js";
 import { LocalAdmission } from "./local-admission.js";
 
 describe("process-local admission", () => {
+  it("refunds the provisional key and slot after durable admission rejects, without refunding admitted runs", () => {
+    const guard = new LocalAdmission(
+      parseGenerationLimits({ maxRequestsPerWindow: 1 }),
+    );
+    const provisional = guard.reserve("trusted", "same-key", "same-hash");
+    provisional(false);
+    expect(guard.activeCount).toBe(0);
+    const accepted = guard.reserve("trusted", "same-key", "same-hash");
+    provisional(false);
+    accepted();
+    expect(guard.activeCount).toBe(0);
+    expect(() =>
+      guard.reserve("trusted", "different-key", "same-hash"),
+    ).toThrow("quota exceeded");
+  });
   it("rejects duplicates and fingerprint conflicts within one trusted principal", () => {
     const guard = new LocalAdmission(parseGenerationLimits());
     const release = guard.reserve("trusted-1", "request_1234", "hash-a");

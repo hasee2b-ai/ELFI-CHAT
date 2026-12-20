@@ -1,9 +1,6 @@
 import { config as loadEnv } from "dotenv";
 import { GenerationEngine } from "./modules/generation/application/generation-engine.js";
-import {
-  localGenerationLimits as limits,
-  localReasoningDeadlines,
-} from "./modules/generation/application/local-resource-policy.js";
+import { localGenerationLimits as limits } from "./modules/generation/application/local-resource-policy.js";
 import { LocalAdmission } from "./modules/generation/infrastructure/local-admission.js";
 import { parseLocalInferenceConfig } from "./modules/generation/infrastructure/local-config.js";
 import { createSenseNovaCatalog } from "./modules/generation/infrastructure/sensenova-catalog.js";
@@ -40,7 +37,6 @@ const engine = new GenerationEngine(
         console.warn(JSON.stringify({ event: "generation_timeout", ...entry }));
     },
   },
-  localReasoningDeadlines,
 );
 const repository = new PrismaConversationRepository(config.databaseUrl);
 let available = true;

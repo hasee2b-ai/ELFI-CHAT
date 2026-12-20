@@ -1,3 +1,5 @@
+import { reclaimImages, selectedImages } from "./prisma-image-store.js";
+import { imageLimits, isImageMediaType } from "../application/image-policy.js";
 import { randomUUID } from "node:crypto";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "../../../generated/prisma/index.js";
@@ -8,22 +10,187 @@ import type {
   AcceptedRun,
   ConversationRepository,
   ConversationSummary,
+  ConversationUpdate,
+  RegenerationTarget,
+  ForkPrompt,
   StoredMessage,
   TerminalRecord,
 } from "../application/contracts.js";
 import type { GenerationMessage } from "../../generation/application/contracts.js";
+import { exportLimits } from "../application/conversation-export.js";
+import type { ExportConversation } from "../application/conversation-export.js";
 
 const active = ["PENDING", "RUNNING", "CANCELLING"] as const;
+
+async function canonicalTurns(
+  db: Prisma.TransactionClient,
+  ownerId: string,
+  conversationId: string,
+  maxMessages: number,
+  beforeUserSequence: number | null,
+) {
+  const turns = await db.$queryRaw<
+    {
+      id: string;
+      question: string;
+      answer: string;
+      effort: StoredMessage["reasoningEffort"] | null;
+      model: string | null;
+    }[]
+  >`
+    SELECT u.id, u.content AS question, COALESCE(latest.content, inherited.content) AS answer,
+           CASE WHEN latest.content IS NULL THEN inherited."inheritedReasoningEffort" ELSE latest.effort END AS effort,
+           CASE WHEN latest.content IS NULL THEN inherited."inheritedModelId" ELSE latest.model_id END AS model
+    FROM "Message" u
+    LEFT JOIN LATERAL (
+      SELECT a.content, r."reasoningEffort" AS effort, r."modelId" AS model_id
+      FROM "GenerationRun" r JOIN "Message" a ON a.id = r."assistantMessageId"
+      WHERE r."userMessageId" = u.id AND r."conversationId" = u."conversationId"
+        AND r."ownerId" = ${ownerId}::uuid AND r.status = 'COMPLETED' AND a.content <> ''
+      ORDER BY a.sequence DESC LIMIT 1
+    ) latest ON true
+    LEFT JOIN "Message" inherited ON inherited."conversationId" = u."conversationId"
+      AND inherited.sequence = u.sequence + 1 AND inherited."inherited"
+    WHERE u."conversationId" = ${conversationId}::uuid AND u.role = 'USER'
+      AND (${beforeUserSequence}::int IS NULL OR u.sequence < ${beforeUserSequence}::int)
+      AND COALESCE(latest.content, inherited.content) IS NOT NULL
+    ORDER BY u.sequence LIMIT ${Math.floor(maxMessages / 2) + 1}
+  `;
+  if (turns.length * 2 + 1 > maxMessages)
+    throw new PersistenceError("CONTEXT_LIMIT");
+  return turns;
+}
+
+async function promptHistory(
+  db: Prisma.TransactionClient,
+  turns: Awaited<ReturnType<typeof canonicalTurns>>,
+  recordImageLoad?: (durationMs: number) => void,
+): Promise<GenerationMessage[]> {
+  if (!turns.length) return [];
+  const started = performance.now();
+  const where = { messageId: { in: turns.map((turn) => turn.id) } };
+  const sizes = await db.messageImage.findMany({
+    where,
+    select: { attachment: { select: { size: true } } },
+  });
+  if (
+    sizes.length > imageLimits.perContext ||
+    sizes.reduce((sum, row) => sum + row.attachment.size, 0) >
+      imageLimits.contextBytes
+  )
+    throw new PersistenceError("CONTEXT_LIMIT");
+  const records = sizes.length
+    ? await db.messageImage.findMany({
+        where,
+        orderBy: { position: "asc" },
+        select: {
+          messageId: true,
+          attachment: { select: { mediaType: true, bytes: true } },
+        },
+      })
+    : [];
+  recordImageLoad?.(performance.now() - started);
+  return turns.flatMap(({ id, question, answer }) => {
+    const images = records
+      .filter((record) => record.messageId === id)
+      .map(({ attachment }) => {
+        if (!isImageMediaType(attachment.mediaType))
+          throw new PersistenceError("UNAVAILABLE");
+        return { mediaType: attachment.mediaType, bytes: attachment.bytes };
+      });
+    return [
+      {
+        role: "user" as const,
+        content: question,
+        ...(images.length ? { images } : {}),
+      },
+      { role: "assistant" as const, content: answer },
+    ];
+  });
+}
+
+async function forkHistory(
+  db: Prisma.TransactionClient,
+  ownerId: string,
+  source: ForkPrompt,
+) {
+  const target = await db.message.findFirst({
+    where: {
+      id: source.messageId,
+      conversationId: source.conversationId,
+      role: "USER",
+      conversation: { ownerId },
+    },
+    select: { sequence: true },
+  });
+  if (!target) throw new GenerationError("CONVERSATION_NOT_FOUND");
+  if (
+    await db.generationRun.findFirst({
+      where: {
+        ownerId,
+        conversationId: source.conversationId,
+        status: { in: [...active] },
+      },
+      select: { id: true },
+    })
+  )
+    throw new GenerationError("CONCURRENCY_LIMIT");
+  return canonicalTurns(
+    db,
+    ownerId,
+    source.conversationId,
+    source.maxMessages,
+    target.sequence,
+  );
+}
+
+async function latestRegenerationTarget(
+  db: Pick<Prisma.TransactionClient, "message">,
+  ownerId: string,
+  conversationId: string,
+  assistantMessageId: string,
+): Promise<RegenerationTarget | null> {
+  const latest = await db.message.findFirst({
+    where: { conversationId, conversation: { ownerId } },
+    orderBy: { sequence: "desc" },
+    select: {
+      id: true,
+      assistantRun: {
+        select: {
+          status: true,
+          userMessage: { select: { id: true, sequence: true, content: true } },
+        },
+      },
+    },
+  });
+  if (!latest) return null;
+  const run = latest.assistantRun;
+  if (
+    latest.id !== assistantMessageId ||
+    !run ||
+    run.status === "PENDING" ||
+    run.status === "RUNNING" ||
+    run.status === "CANCELLING"
+  )
+    throw new GenerationError("REGENERATION_TARGET_STALE");
+  return {
+    userMessageId: run.userMessage.id,
+    userSequence: run.userMessage.sequence,
+    content: run.userMessage.content,
+  };
+}
 
 function summary(value: {
   id: string;
   title: string;
   lastActivityAt: Date;
+  pinnedAt?: Date | null;
 }): ConversationSummary {
   return {
     id: value.id,
     title: value.title,
     lastActivityAt: value.lastActivityAt.toISOString(),
+    ...(value.pinnedAt ? { pinnedAt: value.pinnedAt.toISOString() } : {}),
   };
 }
 
@@ -31,13 +198,23 @@ function titleFrom(text: string): string {
   return Array.from(text.trim().replace(/\s+/g, " ")).slice(0, 120).join("");
 }
 
-function encodeCursor(value: { id: string; lastActivityAt: Date }): string {
+function encodeCursor(value: {
+  id: string;
+  lastActivityAt: Date;
+  pinnedAt?: Date | null;
+}): string {
   return Buffer.from(
-    JSON.stringify([value.lastActivityAt.toISOString(), value.id]),
+    JSON.stringify([
+      value.lastActivityAt.toISOString(),
+      value.id,
+      ...(value.pinnedAt ? [value.pinnedAt.toISOString()] : []),
+    ]),
   ).toString("base64url");
 }
 
-function decodeCursor(value: string): { date: Date; id: string } | null {
+function decodeCursor(
+  value: string,
+): { date: Date; id: string; pinnedAt?: Date } | null {
   try {
     if (value.length > 160 || !/^[A-Za-z0-9_-]+$/.test(value)) return null;
     const decoded: unknown = JSON.parse(
@@ -45,17 +222,33 @@ function decodeCursor(value: string): { date: Date; id: string } | null {
     );
     if (
       !Array.isArray(decoded) ||
-      decoded.length !== 2 ||
+      (decoded.length !== 2 && decoded.length !== 3) ||
       typeof decoded[0] !== "string" ||
       typeof decoded[1] !== "string" ||
       !/^[0-9a-f-]{36}$/i.test(decoded[1])
     )
       return null;
     const date = new Date(decoded[0]);
-    return Number.isNaN(date.getTime()) ? null : { date, id: decoded[1] };
+    const pin = decoded[2];
+    if (
+      pin !== undefined &&
+      (typeof pin !== "string" || !Number.isFinite(Date.parse(pin)))
+    )
+      return null;
+    return Number.isNaN(date.getTime())
+      ? null
+      : {
+          date,
+          id: decoded[1],
+          ...(typeof pin === "string" ? { pinnedAt: new Date(pin) } : {}),
+        };
   } catch {
     return null;
   }
+}
+
+async function lockOwner(tx: Prisma.TransactionClient, ownerId: string) {
+  await tx.$queryRaw`SELECT "id" FROM "Principal" WHERE "id" = ${ownerId}::uuid FOR NO KEY UPDATE`;
 }
 
 export class PrismaConversationRepository implements ConversationRepository {
@@ -94,24 +287,50 @@ export class PrismaConversationRepository implements ConversationRepository {
     ownerId: string,
     limit: number,
     cursor?: string,
+    managed = false,
   ): Promise<{ items: ConversationSummary[]; nextCursor?: string }> {
     const decoded = cursor ? decodeCursor(cursor) : undefined;
-    if (cursor && !decoded) throw new PersistenceError("CONFLICT");
+    if (cursor && (!decoded || (!managed && decoded.pinnedAt)))
+      throw new PersistenceError("CONFLICT");
+    const afterActivity: Prisma.ConversationWhereInput = decoded
+      ? {
+          OR: [
+            { lastActivityAt: { lt: decoded.date } },
+            { lastActivityAt: decoded.date, id: { lt: decoded.id } },
+          ],
+        }
+      : {};
+    const pageFilter: Prisma.ConversationWhereInput =
+      managed && decoded
+        ? decoded.pinnedAt
+          ? {
+              OR: [
+                { pinnedAt: null },
+                { pinnedAt: { lt: decoded.pinnedAt } },
+                { pinnedAt: decoded.pinnedAt, ...afterActivity },
+              ],
+            }
+          : { pinnedAt: null, ...afterActivity }
+        : afterActivity;
     const rows = await this.client.conversation.findMany({
       where: {
         ownerId,
-        ...(decoded
-          ? {
-              OR: [
-                { lastActivityAt: { lt: decoded.date } },
-                { lastActivityAt: decoded.date, id: { lt: decoded.id } },
-              ],
-            }
-          : {}),
+        ...pageFilter,
       },
-      orderBy: [{ lastActivityAt: "desc" }, { id: "desc" }],
+      orderBy: [
+        ...(managed
+          ? [{ pinnedAt: { sort: "desc", nulls: "last" } } as const]
+          : []),
+        { lastActivityAt: "desc" },
+        { id: "desc" },
+      ],
       take: limit + 1,
-      select: { id: true, title: true, lastActivityAt: true },
+      select: {
+        id: true,
+        title: true,
+        lastActivityAt: true,
+        pinnedAt: managed,
+      },
     });
     const page = rows.slice(0, limit);
     const last = page.at(-1);
@@ -121,6 +340,178 @@ export class PrismaConversationRepository implements ConversationRepository {
         ? { nextCursor: encodeCursor(last) }
         : {}),
     };
+  }
+
+  async updateConversation(
+    ownerId: string,
+    id: string,
+    change: ConversationUpdate,
+  ): Promise<ConversationSummary | null> {
+    return this.client.$transaction(async (tx) => {
+      await lockOwner(tx, ownerId);
+      const row = await tx.conversation.findUnique({
+        where: { id_ownerId: { id, ownerId } },
+        select: { id: true, title: true, lastActivityAt: true, pinnedAt: true },
+      });
+      if (!row) return null;
+      if ("pinned" in change && Boolean(row.pinnedAt) === change.pinned)
+        return summary(row);
+      const updated = await tx.conversation.update({
+        where: { id_ownerId: { id, ownerId } },
+        data:
+          "title" in change
+            ? { title: change.title }
+            : { pinnedAt: change.pinned ? new Date() : null },
+      });
+      return summary(updated);
+    });
+  }
+
+  async search(ownerId: string, query: string, limit: number, cursor?: string) {
+    const after = cursor ? decodeCursor(cursor) : undefined;
+    if (cursor && (!after || after.pinnedAt))
+      throw new PersistenceError("CONFLICT");
+    const pattern = `%${query.replace(/[\\%_]/g, "\\$&")}%`;
+    return this.client.$transaction(async (tx) => {
+      await tx.$executeRaw`SET LOCAL statement_timeout = '2500ms'`;
+      const rows = await tx.$queryRaw<
+        {
+          id: string;
+          title: string;
+          lastActivityAt: Date;
+          snippet: string | null;
+          messageId: string | null;
+        }[]
+      >`
+        WITH page AS (
+          SELECT c.id, c.title, c."lastActivityAt"
+          FROM "Conversation" c
+          WHERE c."ownerId" = ${ownerId}::uuid
+            AND (${after?.date ?? null}::timestamptz IS NULL
+              OR (c."lastActivityAt", c.id) < (${after?.date ?? null}::timestamptz, ${after?.id ?? null}::uuid))
+            AND (lower(c.title) LIKE lower(${pattern}) OR EXISTS (
+              SELECT 1 FROM "Message" hit WHERE hit."conversationId" = c.id
+                AND lower(hit.content) LIKE lower(${pattern})
+            ))
+          ORDER BY c."lastActivityAt" DESC, c.id DESC LIMIT ${limit + 1}
+        )
+        SELECT page.*, hit.id AS "messageId", hit.snippet
+        FROM page LEFT JOIN LATERAL (
+          SELECT m.id, substring(m.content FROM greatest(1, strpos(lower(m.content), lower(${query})) - 32) FOR 180) AS snippet
+          FROM "Message" m WHERE m."conversationId" = page.id AND lower(m.content) LIKE lower(${pattern})
+          ORDER BY m.sequence DESC LIMIT 1
+        ) hit ON true
+        ORDER BY page."lastActivityAt" DESC, page.id DESC
+      `;
+      const page = rows.slice(0, limit);
+      const last = page.at(-1);
+      return {
+        items: page.map((row) => ({
+          ...summary(row),
+          ...(row.snippet && row.messageId
+            ? { snippet: row.snippet, messageId: row.messageId }
+            : {}),
+        })),
+        ...(last && rows.length > limit
+          ? { nextCursor: encodeCursor(last) }
+          : {}),
+      };
+    });
+  }
+
+  async exportConversation(
+    ownerId: string,
+    id: string,
+  ): Promise<ExportConversation | "oversized" | null> {
+    return this.client.$transaction(
+      async (tx) => {
+        const conversation = await tx.conversation.findUnique({
+          where: { id_ownerId: { id, ownerId } },
+          select: { title: true, createdAt: true, lastActivityAt: true },
+        });
+        if (!conversation) return null;
+        const [size] = await tx.$queryRaw<
+          { messages: bigint; bytes: bigint }[]
+        >`
+        SELECT count(*) AS messages, COALESCE(sum(octet_length(content)), 0) AS bytes
+        FROM "Message" WHERE "conversationId" = ${id}::uuid
+      `;
+        if (
+          !size ||
+          size.messages > exportLimits.messages ||
+          size.bytes > exportLimits.contentBytes
+        )
+          return "oversized";
+        const rows = await tx.message.findMany({
+          where: { conversationId: id, content: { not: "" } },
+          orderBy: { sequence: "asc" },
+          select: {
+            role: true,
+            content: true,
+            inherited: true,
+            images: {
+              orderBy: { position: "asc" },
+              select: { attachment: { select: { filename: true } } },
+            },
+            assistantRun: { select: { status: true } },
+          },
+        });
+        return {
+          ...conversation,
+          messages: rows.map(
+            ({ role, content, inherited, assistantRun, images }) => ({
+              role,
+              content,
+              attachments: images.map((image) => image.attachment.filename),
+              outcome: inherited
+                ? "earlier answer"
+                : assistantRun?.status === "CANCELLED"
+                  ? "cancelled, partial response"
+                  : assistantRun?.status === "FAILED" ||
+                      assistantRun?.status === "TIMED_OUT"
+                    ? "failed, partial response"
+                    : assistantRun?.status === "INTERRUPTED"
+                      ? "interrupted, partial response"
+                      : undefined,
+            }),
+          ),
+        };
+      },
+      { isolationLevel: "RepeatableRead" },
+    );
+  }
+
+  async deleteConversation(
+    ownerId: string,
+    id: string,
+  ): Promise<"deleted" | "missing" | "active"> {
+    return this.client.$transaction(async (tx) => {
+      await lockOwner(tx, ownerId);
+      const [owned] = await tx.$queryRaw<{ id: string }[]>`
+        SELECT "id" FROM "Conversation" WHERE "ownerId" = ${ownerId}::uuid AND "id" = ${id}::uuid FOR UPDATE
+      `;
+      if (!owned) return "missing";
+      if (
+        await tx.generationRun.findFirst({
+          where: { ownerId, conversationId: id, status: { in: [...active] } },
+          select: { id: true },
+        })
+      )
+        return "active";
+      await tx.$executeRaw`
+        INSERT INTO "DeletedGenerationAdmission"
+          ("ownerId", "idempotencyKey", "requestHash", "acceptedAt", "inputTokens", "outputTokens", "totalTokens", "reasoningTokens", "cachedTokens", "modelId")
+        SELECT "ownerId", "idempotencyKey", "requestHash", "acceptedAt", "inputTokens", "outputTokens", "totalTokens", "reasoningTokens", "cachedTokens", "modelId"
+        FROM "GenerationRun" WHERE "ownerId" = ${ownerId}::uuid AND "conversationId" = ${id}::uuid
+      `;
+      await tx.generationRun.deleteMany({
+        where: { ownerId, conversationId: id },
+      });
+      await tx.message.deleteMany({ where: { conversationId: id } });
+      await tx.conversation.delete({ where: { id_ownerId: { id, ownerId } } });
+      await reclaimImages(tx, ownerId);
+      return "deleted";
+    });
   }
 
   async get(
@@ -146,6 +537,10 @@ export class PrismaConversationRepository implements ConversationRepository {
       orderBy: { sequence: "desc" },
       take: limit + 1,
       include: {
+        images: {
+          orderBy: { position: "asc" },
+          select: { attachment: { select: { id: true, filename: true } } },
+        },
         assistantRun: {
           select: {
             status: true,
@@ -156,6 +551,9 @@ export class PrismaConversationRepository implements ConversationRepository {
             inputTokens: true,
             outputTokens: true,
             totalTokens: true,
+            reasoningTokens: true,
+            cachedTokens: true,
+            modelId: true,
           },
         },
       },
@@ -169,10 +567,13 @@ export class PrismaConversationRepository implements ConversationRepository {
           role: "user",
           content: row.content,
           status: "completed",
+          ...(row.images.length
+            ? { images: row.images.map((image) => image.attachment) }
+            : {}),
         };
       const run = row.assistantRun;
       const status =
-        run?.status === "COMPLETED"
+        row.inherited || run?.status === "COMPLETED"
           ? "completed"
           : run?.status === "FAILED" || run?.status === "TIMED_OUT"
             ? "failed"
@@ -185,13 +586,22 @@ export class PrismaConversationRepository implements ConversationRepository {
         role: "assistant",
         content: row.content,
         status,
+        ...(row.inherited ? { inherited: true } : {}),
+        ...((run?.modelId ?? row.inheritedModelId)
+          ? { modelId: run?.modelId ?? row.inheritedModelId ?? undefined }
+          : {}),
         ...(run?.safeErrorCode ? { errorCode: run.safeErrorCode } : {}),
         ...(run?.firstTextLatencyMs !== null &&
         run?.firstTextLatencyMs !== undefined
           ? { firstTextLatencyMs: run.firstTextLatencyMs }
           : {}),
-        ...(run?.reasoningEffort
-          ? { reasoningEffort: run.reasoningEffort }
+        ...((run?.reasoningEffort ?? row.inheritedReasoningEffort)
+          ? {
+              reasoningEffort:
+                run?.reasoningEffort ??
+                row.inheritedReasoningEffort ??
+                undefined,
+            }
           : {}),
         ...(run?.totalDurationMs !== null && run?.totalDurationMs !== undefined
           ? { totalDurationMs: run.totalDurationMs }
@@ -202,6 +612,12 @@ export class PrismaConversationRepository implements ConversationRepository {
         )
           ? {
               usage: {
+                ...(run.reasoningTokens !== null
+                  ? { reasoningTokens: run.reasoningTokens }
+                  : {}),
+                ...(run.cachedTokens !== null
+                  ? { cachedTokens: run.cachedTokens }
+                  : {}),
                 ...(run.inputTokens !== null
                   ? { inputTokens: run.inputTokens }
                   : {}),
@@ -228,42 +644,84 @@ export class PrismaConversationRepository implements ConversationRepository {
     ownerId: string,
     conversationId: string,
     maxMessages: number,
+    beforeUserSequence?: number,
+    recordImageLoad?: (durationMs: number) => void,
   ): Promise<GenerationMessage[] | null> {
     const conversation = await this.client.conversation.findFirst({
       where: { id: conversationId, ownerId },
       select: { id: true },
     });
     if (!conversation) return null;
-    const runs = await this.client.generationRun.findMany({
-      where: {
-        conversationId,
+    return promptHistory(
+      this.client,
+      await canonicalTurns(
+        this.client,
         ownerId,
-        status: "COMPLETED",
-        assistantMessage: { content: { not: "" } },
-      },
-      orderBy: { userMessage: { sequence: "asc" } },
-      take: Math.floor(maxMessages / 2) + 1,
-      include: {
-        userMessage: { select: { content: true } },
-        assistantMessage: { select: { content: true } },
-      },
+        conversationId,
+        maxMessages,
+        beforeUserSequence ?? null,
+      ),
+      recordImageLoad,
+    );
+  }
+
+  async forkContext(
+    ownerId: string,
+    source: ForkPrompt,
+    recordImageLoad?: (durationMs: number) => void,
+  ): Promise<GenerationMessage[]> {
+    return promptHistory(
+      this.client,
+      await forkHistory(this.client, ownerId, source),
+      recordImageLoad,
+    );
+  }
+
+  regenerationTarget(
+    ownerId: string,
+    conversationId: string,
+    assistantMessageId: string,
+  ) {
+    return latestRegenerationTarget(
+      this.client,
+      ownerId,
+      conversationId,
+      assistantMessageId,
+    );
+  }
+
+  resolveImages(
+    ownerId: string,
+    ids: readonly string[],
+    sourceMessageId?: string,
+  ) {
+    return selectedImages(this.client, ownerId, ids, sourceMessageId);
+  }
+
+  async regenerationImages(ownerId: string, messageId: string) {
+    const refs = await this.client.messageImage.findMany({
+      where: { ownerId, messageId },
+      orderBy: { position: "asc" },
+      select: { attachmentId: true },
     });
-    if (runs.length * 2 + 1 > maxMessages)
-      throw new PersistenceError("CONTEXT_LIMIT");
-    return runs.flatMap((run): GenerationMessage[] => [
-      { role: "user", content: run.userMessage.content },
-      { role: "assistant", content: run.assistantMessage.content },
-    ]);
+    return this.resolveImages(
+      ownerId,
+      refs.map((ref) => ref.attachmentId),
+      messageId,
+    );
   }
 
   async findIdempotency(
     ownerId: string,
     key: string,
   ): Promise<{ requestHash: string } | null> {
-    return this.client.generationRun.findUnique({
-      where: { ownerId_idempotencyKey: { ownerId, idempotencyKey: key } },
-      select: { requestHash: true },
-    });
+    const [match] = await this.client.$queryRaw<{ requestHash: string }[]>`
+      SELECT "requestHash" FROM "GenerationRun" WHERE "ownerId" = ${ownerId}::uuid AND "idempotencyKey" = ${key}
+      UNION ALL
+      SELECT "requestHash" FROM "DeletedGenerationAdmission" WHERE "ownerId" = ${ownerId}::uuid AND "idempotencyKey" = ${key}
+      LIMIT 1
+    `;
+    return match ?? null;
   }
 
   async accept(input: {
@@ -275,12 +733,30 @@ export class PrismaConversationRepository implements ConversationRepository {
     key: string;
     requestHash: string;
     runId: string;
+    regenerateAssistantId?: string;
+    fork?: ForkPrompt;
+    attachmentIds?: readonly string[];
   }): Promise<AcceptedRun> {
     try {
       return await this.client.$transaction(
         async (tx) => {
           await this.fence?.(tx, input.ownerId);
+          await lockOwner(tx, input.ownerId);
+          const retired = await tx.deletedGenerationAdmission.findUnique({
+            where: {
+              ownerId_idempotencyKey: {
+                ownerId: input.ownerId,
+                idempotencyKey: input.key,
+              },
+            },
+            select: { requestHash: true },
+          });
+          if (retired) throw new PersistenceError("CONFLICT");
           const conversationId = input.conversationId ?? randomUUID();
+          const inheritedTurns = input.fork
+            ? await forkHistory(tx, input.ownerId, input.fork)
+            : [];
+          const messageCount = input.regenerateAssistantId ? 1 : 2;
           let firstSequence: number;
           if (input.conversationId) {
             const updated = await tx.conversation.update({
@@ -288,39 +764,115 @@ export class PrismaConversationRepository implements ConversationRepository {
                 id_ownerId: { id: conversationId, ownerId: input.ownerId },
               },
               data: {
-                nextMessageSequence: { increment: 2 },
+                nextMessageSequence: { increment: messageCount },
                 lastActivityAt: new Date(),
               },
               select: { nextMessageSequence: true },
             });
-            firstSequence = updated.nextMessageSequence - 2;
+            firstSequence = updated.nextMessageSequence - messageCount;
           } else {
             await tx.conversation.create({
               data: {
                 id: conversationId,
                 ownerId: input.ownerId,
                 title: titleFrom(input.text),
-                nextMessageSequence: 3,
+                nextMessageSequence: inheritedTurns.length * 2 + 3,
               },
             });
-            firstSequence = 1;
+            firstSequence = inheritedTurns.length * 2 + 1;
+            const inherited = inheritedTurns.map((turn) => ({
+              ...turn,
+              copyId: randomUUID(),
+            }));
+            if (inheritedTurns.length) {
+              await tx.message.createMany({
+                data: inherited.flatMap((turn, index) => [
+                  {
+                    id: turn.copyId,
+                    conversationId,
+                    sequence: index * 2 + 1,
+                    role: "USER" as const,
+                    content: turn.question,
+                  },
+                  {
+                    id: randomUUID(),
+                    conversationId,
+                    sequence: index * 2 + 2,
+                    role: "ASSISTANT" as const,
+                    content: turn.answer,
+                    inherited: true,
+                    inheritedReasoningEffort: turn.effort,
+                    inheritedModelId: turn.model,
+                  },
+                ]),
+              });
+              for (const turn of inherited) {
+                const refs = await tx.messageImage.findMany({
+                  where: { messageId: turn.id, ownerId: input.ownerId },
+                });
+                const messageId = turn.copyId;
+                if (messageId && refs.length)
+                  await tx.messageImage.createMany({
+                    data: refs.map((ref) => ({
+                      ...ref,
+                      messageId,
+                      conversationId,
+                    })),
+                  });
+              }
+            }
           }
-          const userMessageId = randomUUID();
+          const target = input.regenerateAssistantId
+            ? await latestRegenerationTarget(
+                tx,
+                input.ownerId,
+                conversationId,
+                input.regenerateAssistantId,
+              )
+            : undefined;
+          if (input.regenerateAssistantId && !target)
+            throw new GenerationError("REGENERATION_TARGET_STALE");
+          const userMessageId = target?.userMessageId ?? randomUUID();
           const assistantMessageId = randomUUID();
-          await tx.message.create({
-            data: {
-              id: userMessageId,
-              conversationId,
-              sequence: firstSequence,
-              role: "USER",
-              content: input.text,
-            },
-          });
+          if (!target)
+            await tx.message.create({
+              data: {
+                id: userMessageId,
+                conversationId,
+                sequence: firstSequence,
+                role: "USER",
+                content: input.text,
+              },
+            });
+          if (!target && input.attachmentIds?.length) {
+            const attachments = await selectedImages(
+              tx,
+              input.ownerId,
+              input.attachmentIds,
+              input.fork?.messageId,
+            );
+            await tx.messageImage.createMany({
+              data: attachments.map(({ id }, position) => ({
+                attachmentId: id,
+                ownerId: input.ownerId,
+                conversationId,
+                messageId: userMessageId,
+                position,
+              })),
+            });
+            await tx.imageAttachment.updateMany({
+              where: {
+                ownerId: input.ownerId,
+                id: { in: attachments.map((image) => image.id) },
+              },
+              data: { expiresAt: null },
+            });
+          }
           await tx.message.create({
             data: {
               id: assistantMessageId,
               conversationId,
-              sequence: firstSequence + 1,
+              sequence: firstSequence + messageCount - 1,
               role: "ASSISTANT",
               content: "",
             },
@@ -340,10 +892,11 @@ export class PrismaConversationRepository implements ConversationRepository {
           });
           return { conversationId, userMessageId, assistantMessageId };
         },
-        { isolationLevel: this.fence ? "ReadCommitted" : "Serializable" },
+        { isolationLevel: "ReadCommitted" },
       );
     } catch (error: unknown) {
-      if (error instanceof GenerationError) throw error;
+      if (error instanceof GenerationError || error instanceof PersistenceError)
+        throw error;
       if (
         error instanceof Error &&
         "code" in error &&
@@ -387,6 +940,8 @@ export class PrismaConversationRepository implements ConversationRepository {
           inputTokens: record.usage?.inputTokens ?? null,
           outputTokens: record.usage?.outputTokens ?? null,
           totalTokens: record.usage?.totalTokens ?? null,
+          reasoningTokens: record.usage?.reasoningTokens ?? null,
+          cachedTokens: record.usage?.cachedTokens ?? null,
         },
       });
       if (updated.count !== 1) return false;

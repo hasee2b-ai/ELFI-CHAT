@@ -10,13 +10,17 @@ import { RunLifecycle, isTerminal } from "../domain/run-state.js";
 import { isReasoningEffort } from "../domain/reasoning.js";
 import type { ReasoningEffort } from "../domain/reasoning.js";
 import type { RunStatus } from "../domain/run-state.js";
-import type { GenerationDeadlines, GenerationLimits } from "./validation.js";
+import type { GenerationLimits } from "./validation.js";
 import type {
   AIProvider,
+  CancellationSource,
   GenerationEvent,
   GenerationObserver,
   GenerationRequest,
   ModelCatalog,
+  ProviderDiagnostic,
+  ProviderFailureStage,
+  ProviderFinishReason,
   RunAdmission,
 } from "./contracts.js";
 
@@ -38,9 +42,6 @@ export class GenerationEngine {
     private readonly admission: RunAdmission,
     private readonly limits: GenerationLimits,
     private readonly observer?: GenerationObserver,
-    private readonly deadlinesFor?: (
-      effort: ReasoningEffort | undefined,
-    ) => GenerationDeadlines,
   ) {}
 
   resolveReasoning(
@@ -74,6 +75,11 @@ export class GenerationEngine {
     )
       throw new GenerationError("INVALID_REQUEST");
     const parsed = parseGenerationRequest(body, this.limits);
+    if (
+      parsed.messages.some((message) => message.images?.length) &&
+      !this.models.get(parsed.modelId)?.inputModalities.includes("image")
+    )
+      throw new GenerationError("UNSUPPORTED_CAPABILITY");
     const key = parseIdempotencyKey(context.idempotencyKey);
     const request = {
       ...parsed,
@@ -95,9 +101,7 @@ export class GenerationEngine {
       randomUUID(),
       request,
       this.provider,
-      this.deadlinesFor
-        ? { ...this.limits, ...this.deadlinesFor(request.reasoningEffort) }
-        : this.limits,
+      this.limits,
       release,
       () => this.sessions.delete(session),
       this.observer,
@@ -109,7 +113,7 @@ export class GenerationEngine {
   }
 
   shutdown(): void {
-    for (const session of this.sessions) session.cancel();
+    for (const session of this.sessions) session.cancel("executor_shutdown");
   }
 
   get activeCount(): number {
@@ -127,17 +131,29 @@ export class GenerationSession {
   private consumed = false;
   private finished = false;
   private sequence = 0;
+  private providerHttpStatus?: number;
+  private failureCode?: string;
+  private cancellationSource?: CancellationSource;
   private timeoutCategory?: "overall_deadline" | "upstream_stall";
   private providerEventCount = 0;
   private progressEventCount = 0;
   private answerTextObserved = false;
+  private readonly timingsMs: Partial<
+    Record<
+      keyof Parameters<GenerationObserver["record"]>[0]["timingsMs"],
+      number
+    >
+  > = {};
+  private requestBytes?: number;
+  private finishReason?: ProviderFinishReason;
+  private providerFailureStage?: ProviderFailureStage;
 
   constructor(
     readonly runId: string,
     private readonly request: GenerationRequest,
     private readonly provider: AIProvider,
     private readonly limits: GenerationLimits,
-    private readonly release: () => void,
+    private readonly release: (accepted?: boolean) => void,
     private readonly onFinish: () => void,
     private readonly observer?: GenerationObserver,
     externalSignal?: AbortSignal,
@@ -156,19 +172,24 @@ export class GenerationSession {
     }
   }
 
-  private readonly cancelFromExternal = () => this.cancel();
+  private readonly cancelFromExternal = () => this.cancel("transport");
   private externalSignal?: AbortSignal;
 
   get status(): RunStatus {
     return this.lifecycle.status;
   }
 
+  get terminalFailureCode(): string | undefined {
+    return this.failureCode;
+  }
+
   private currentStatus(): RunStatus {
     return this.lifecycle.status;
   }
 
-  cancel(): boolean {
+  cancel(source?: CancellationSource): boolean {
     if (!this.lifecycle.requestCancellation()) return false;
+    this.cancellationSource = source;
     this.abortController.abort("cancelled");
     this.transition("cancelled");
     this.finish();
@@ -178,6 +199,7 @@ export class GenerationSession {
   private timeout(category: "overall_deadline" | "upstream_stall"): void {
     if (isTerminal(this.status)) return;
     this.timeoutCategory = category;
+    this.failureCode = "PROVIDER_TIMEOUT";
     this.transition("timed_out");
     this.abortController.abort("timeout");
     this.finish();
@@ -189,25 +211,98 @@ export class GenerationSession {
     }
   }
 
-  private record(status: string): void {
+  private record(status: string, persistence?: "saved" | "failed"): void {
     try {
       this.observer?.record({
         runId: this.runId,
         providerId: this.provider.id,
+        modelId: this.request.modelId,
         status,
         durationMs: Math.round(performance.now() - this.startedAt),
         reasoningEffort: this.request.reasoningEffort,
+        providerHttpStatus: this.providerHttpStatus,
+        failureCode: this.failureCode,
+        cancellationSource: this.cancellationSource,
+        imageCount: this.request.messages.reduce(
+          (count, message) => count + (message.images?.length ?? 0),
+          0,
+        ),
         timeoutCategory: this.timeoutCategory,
         stallTimeoutMs: this.limits.stallTimeoutMs,
         overallTimeoutMs: this.limits.overallTimeoutMs,
         providerEventCount: this.providerEventCount,
         progressEventCount: this.progressEventCount,
         answerTextObserved: this.answerTextObserved,
+        timingsMs: { ...this.timingsMs },
+        requestBytes: this.requestBytes,
+        finishReason: this.finishReason,
+        providerFailureStage: this.providerFailureStage,
+        persistence,
       });
     } catch {
       // Telemetry failure must not strand a run reservation.
     }
   }
+
+  recordPreparation(contextMs: number, imageLoadingMs: number): void {
+    this.timingsMs.context = Math.round(contextMs);
+    this.timingsMs.imageLoading = Math.round(imageLoadingMs);
+  }
+
+  recordAcceptance(): void {
+    this.timingsMs.acceptance = this.elapsed();
+  }
+
+  rejectAdmission(code: string): void {
+    if (!isTerminal(this.status)) this.failureCode = code;
+    if (!this.cancel("admission_failed")) this.release(false);
+  }
+
+  recordPersistence(persistence: "saved" | "failed", durationMs: number): void {
+    this.timingsMs.durableWrite = Math.round(durationMs);
+    this.record(this.status, persistence);
+  }
+
+  private elapsed(): number {
+    return Math.round(performance.now() - this.startedAt);
+  }
+
+  private readonly recordProvider = (diagnostic: ProviderDiagnostic): void => {
+    if (this.status !== "running") return;
+    const elapsed = this.elapsed();
+    switch (diagnostic.type) {
+      case "dispatch":
+        this.requestBytes ??= diagnostic.requestBytes;
+        this.timingsMs.serialization ??= diagnostic.serializationMs;
+        this.timingsMs.dispatch ??= elapsed;
+        break;
+      case "headers":
+        if (
+          Number.isInteger(diagnostic.status) &&
+          diagnostic.status >= 100 &&
+          diagnostic.status <= 599
+        ) {
+          this.providerHttpStatus = diagnostic.status;
+          this.timingsMs.headers ??= elapsed;
+        }
+        break;
+      case "valid_frame":
+        this.timingsMs.firstValidFrame ??= elapsed;
+        break;
+      case "reasoning_progress":
+        this.timingsMs.firstReasoningProgress ??= elapsed;
+        break;
+      case "finish_reason":
+        this.finishReason = diagnostic.reason;
+        break;
+      case "terminal":
+        this.timingsMs.providerTerminal ??= elapsed;
+        break;
+      case "failure":
+        this.providerFailureStage ??= diagnostic.stage;
+        break;
+    }
+  };
 
   private finish(): void {
     if (this.finished) return;
@@ -215,7 +310,7 @@ export class GenerationSession {
     clearTimeout(this.deadline);
     if (this.stallTimer) clearTimeout(this.stallTimer);
     this.externalSignal?.removeEventListener("abort", this.cancelFromExternal);
-    this.release();
+    this.release(this.cancellationSource !== "admission_failed");
     this.onFinish();
   }
 
@@ -252,13 +347,21 @@ export class GenerationSession {
           ...this.request,
           messages: [assistantBehavior, ...this.request.messages],
           signal: this.abortController.signal,
+          reportDiagnostic: this.recordProvider,
         })
         [Symbol.asyncIterator]();
       let outputChars = 0;
+      let lastActivity = performance.now();
       while (this.status === "running") {
+        const remaining =
+          this.limits.stallTimeoutMs - (performance.now() - lastActivity);
+        if (remaining <= 0) {
+          this.timeout("upstream_stall");
+          break;
+        }
         this.stallTimer = setTimeout(
           () => this.timeout("upstream_stall"),
-          this.limits.stallTimeoutMs,
+          remaining,
         );
         this.stallTimer.unref?.();
         const next = await nextOrAbort(
@@ -272,29 +375,24 @@ export class GenerationSession {
           throw new GenerationError("GENERATION_FAILED");
         const item = parseProviderEvent(next.value, this.limits);
         this.providerEventCount++;
+        if (item.type !== "text_delta" || item.text.trim())
+          lastActivity = performance.now();
         if (item.type === "progress") {
           this.progressEventCount++;
+          this.timingsMs.firstReasoningProgress ??= this.elapsed();
           continue;
         }
         if (item.type === "text_delta") {
           outputChars += item.text.length;
           if (outputChars > this.limits.maxOutputChars)
             throw new GenerationError("GENERATION_FAILED");
-          this.answerTextObserved = true;
+          if (item.text.trim()) {
+            this.answerTextObserved = true;
+            this.timingsMs.firstAnswer ??= this.elapsed();
+          }
           yield this.event({ type: "message.delta", content: item.text });
         } else {
-          yield this.event({
-            type: "usage",
-            ...(item.inputTokens === undefined
-              ? {}
-              : { inputTokens: item.inputTokens }),
-            ...(item.outputTokens === undefined
-              ? {}
-              : { outputTokens: item.outputTokens }),
-            ...(item.totalTokens === undefined
-              ? {}
-              : { totalTokens: item.totalTokens }),
-          });
+          yield this.event(item);
         }
       }
       if (this.status === "running") {
@@ -315,18 +413,25 @@ export class GenerationSession {
         const code =
           error instanceof GenerationError &&
           (error.code === "GENERATION_FAILED" ||
+            error.code === "PROVIDER_REQUEST_REJECTED" ||
+            error.code === "PROVIDER_STREAM_INVALID" ||
+            error.code === "OUTPUT_LIMIT_REACHED" ||
+            error.code === "CONTENT_FILTERED" ||
+            error.code === "UNSUPPORTED_TOOL_CALL" ||
+            error.code === "NO_ANSWER" ||
             error.code === "PROVIDER_AUTH_FAILED" ||
             error.code === "PROVIDER_ACCESS_DENIED" ||
             error.code === "PROVIDER_RATE_LIMITED")
             ? error.code
             : "PROVIDER_UNAVAILABLE";
+        this.failureCode = code;
         this.transition("failed");
         this.finish();
         yield this.event({ type: "run.failed", code });
       }
     } finally {
       if (!isTerminal(this.status)) {
-        this.cancel();
+        this.cancel("stream_cleanup");
       }
       this.finish();
       if (this.iterator?.return && this.status !== "completed") {

@@ -4,7 +4,12 @@ import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "../dist/generated/prisma/index.js";
 import { bootstrap } from "../dist/bootstrap.js";
 import { configuredExecution } from "../dist/modules/auth/infrastructure/auth-config.js";
+import { localGenerationLimits } from "../dist/modules/generation/application/local-resource-policy.js";
 import { SENSENOVA_CHAT_ENDPOINTS } from "../dist/modules/generation/infrastructure/sensenova-adapter.js";
+import {
+  countAuthenticatedAdmissions,
+  rollingAdmissions,
+} from "../dist/modules/conversations/infrastructure/generation-admissions.js";
 
 class PilotSetupError extends Error {}
 
@@ -41,6 +46,13 @@ async function main() {
     throw new PilotSetupError(
       "The existing international Flash-Lite provider configuration is required.",
     );
+  if (
+    process.env.NODE_ENV === "production" &&
+    process.env.ELFI_AUTH_PILOT_NO_DAILY_LIMIT === "true"
+  )
+    throw new PilotSetupError(
+      "Production cannot use the pilot daily override.",
+    );
   const values = {
     ...process.env,
     DATABASE_URL: database,
@@ -56,7 +68,7 @@ async function main() {
     SENSENOVA_REGION,
     SENSENOVA_MODEL,
   };
-  const execution = configuredExecution(values);
+  const execution = configuredExecution(values, true);
   if (mode === "--start" && !execution)
     throw new PilotSetupError(
       "Set ELFI_AUTH_PAID_INFERENCE=true explicitly before starting the pilot.",
@@ -67,6 +79,7 @@ async function main() {
   });
   let account;
   let usedToday;
+  let usedRolling;
   try {
     const target =
       /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
@@ -116,25 +129,38 @@ async function main() {
       );
     const utcDay = new Date();
     utcDay.setUTCHours(0, 0, 0, 0);
-    usedToday = await client.generationRun.count({
-      where: {
-        owner: { kind: "AUTHENTICATED_USER" },
-        acceptedAt: { gte: utcDay },
-      },
-    });
+    usedToday = await countAuthenticatedAdmissions(client, utcDay);
+    usedRolling = (
+      await rollingAdmissions(
+        client,
+        account.principalId,
+        new Date(Date.now() - 3_600_000),
+      )
+    ).length;
   } finally {
     await client.$disconnect();
   }
   console.log(
     JSON.stringify({
       mode,
-      model: SENSENOVA_MODEL,
+      models: execution?.publicModels.map((item) => item.id) ?? [
+        SENSENOVA_MODEL,
+      ],
+      generationDeadlines: {
+        stallTimeoutMs: localGenerationLimits.stallTimeoutMs,
+        overallTimeoutMs: localGenerationLimits.overallTimeoutMs,
+      },
       region: SENSENOVA_REGION,
       endpoint: SENSENOVA_CHAT_ENDPOINTS.international,
       selectedAccountEntitled: account.generationEnabled,
       otherActiveEntitlements: 0,
-      dailyCeiling: 5,
-      remainingToday: Math.max(0, 5 - usedToday),
+      dailyCeiling: execution?.dailyLimit === null ? null : 5,
+      usedToday,
+      rollingUsed: usedRolling,
+      rollingCeiling: 10,
+      ...(execution?.dailyLimit === null
+        ? {}
+        : { remainingToday: Math.max(0, 5 - usedToday) }),
     }),
   );
   if (mode !== "--start" || !execution) return;

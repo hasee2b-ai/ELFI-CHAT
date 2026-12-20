@@ -58,7 +58,7 @@ export const authenticatedFetch: typeof fetch = async (input, init) => {
   if (typeof input !== "string") throw new Error("Invalid workspace request.");
   const url = new URL(input);
   if (
-    !/^\/local\/(?:models|runs|conversations(?:\/[0-9a-f-]{36}(?:\/messages)?)?)$/i.test(
+    !/^\/local\/(?:models(?:\/preference)?|runs(?:\/[0-9a-f-]{36})?|conversations(?:\/[0-9a-f-]{36}(?:\/messages)?)?)$/i.test(
       url.pathname,
     )
   )

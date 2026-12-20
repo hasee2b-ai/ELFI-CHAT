@@ -1,5 +1,11 @@
 # ELFI CHAT security baseline
 
+Search terms are sent in the protected JSON body and excluded from application request logs. Search and export use trusted session ownership, no inference entitlement and no admissions. Highlighting uses React text, and export responses use fixed attachment media types, escaped filenames, private no-store and nosniff. Edit-and-resend shares the normal inference entitlement, owner lock, active-run, quota and idempotency checks. The fork intent binds the source, target, edited prompt and resolved reasoning to the idempotency key.
+
+Conversation management is owner-scoped through the live account session and the existing same-origin mutation boundary. Ownership failures use the same response as missing records. The server rejects deletion during active generation under the same row-lock ordering used for admission. Permanent deletion retains only the previously required quota, usage and idempotency fields. No title or message content is retained in those accounting rows.
+
+Authenticated regeneration uses the existing exact-origin, session, entitlement, and executor boundaries. Clients can provide an owned conversation and target assistant identifier, model, and reasoning setting. The server loads the associated original text and checks the target again in the acceptance transaction, under the current executor fence and conversation lock. Stale, duplicate, and quota-rejected requests do not dispatch to the provider. Each accepted attempt counts toward the existing rolling and daily ceilings and receives its own run record.
+
 The opt-in account API requires exact Origin, a custom header and JSON for mutations. Protected responses are no-store. Durable session revocation, bounded password work and server-owned entitlement are enforced in NestJS. Authentication throttles are process-local. Production HTTPS ingress must be verified before public access.
 
 ## Phase 06 durable private data boundary
@@ -31,3 +37,13 @@ Per-user quotas plus per-IP admission limits, maximum concurrent runs, token/out
 ## Release checks
 
 Threat-model auth, IDOR, XSS, CSRF, rate bypass, prompt-content logging, stream disconnects, and quota races. Security tests are required before production. No live provider calls in CI by default.
+
+## Phase 08E image boundaries
+
+Both models use 60 seconds of validated upstream inactivity and a 120-second absolute generation deadline across text, image and reconstructed contexts. The same-origin relay timeout is 150 seconds. Authenticated diagnostics correlate bounded phase times, request byte count, validated model, numeric HTTP status, terminal categories and aggregate event counts by run ID. Provider content, reasoning text, account identity, credentials and image data stay out of diagnostics. A lost terminal frame may prompt one bounded owner-scoped read of the saved run outcome without a new admission or provider request.
+
+Upload handling decodes and re-encodes static JPEG and PNG using bounded Sharp/libvips processing. A signature and full decode are required, and re-encoding strips metadata. Uploads allow two concurrent decodes and 30 attempts per minute per process, independent of paid generation. The request body is capped at 5 MiB and decoded input at 16 million pixels. Images normalize to at most a 2048px long edge. A message has at most four images and the provider context has at most eight images and 10 MiB normalized bytes (about 13.34 MiB Base64 before JSON overhead). These are application limits. Context overflow rejects the request before durable admission. Submitted images in eligible context are sent to SenseNova for analysis. Provider retention remains unverified. The server accepts no remote image URLs and performs no user-directed image requests.
+
+Phase 08E.1 enables 6.9 Flash only with ELFI_AUTH_FLASH_69=true in the documented restricted pilot launcher. Standard authenticated startup and the protected-local composition cannot enroll the secondary model. No account entitlements or admission limits change. Preferences are owner-scoped and require CSRF validation. The application does not fall back to a different model after provider dispatch and never runs a provider-returned tool call.
+
+The explicit development-only `ELFI_AUTH_PILOT_NO_DAILY_LIMIT` setting is validated by the restricted loopback launcher and authenticated composition. It does not affect the durable rolling ledger, shared generation concurrency or provider quota handling. Production cannot use this override. Neither client requests nor account preferences can set it.

@@ -1,3 +1,6 @@
+import { imageLimits } from "../../conversations/application/image-policy.js";
+import { normalizeImage } from "../../conversations/infrastructure/normalize-image.js";
+import type { PrismaImageStore } from "../../conversations/infrastructure/prisma-image-store.js";
 import {
   Body,
   Controller,
@@ -23,6 +26,11 @@ import type {
 } from "../application/authentication.js";
 import type { AuthenticatedGeneration } from "../infrastructure/authenticated-generation.js";
 import { emptyBody, readSessionCookie, sessionCookie } from "./auth-http.js";
+import { parseConversationUpdate } from "../../conversations/application/conversation-update.js";
+import {
+  exportDisposition,
+  serializeConversationExport,
+} from "../../conversations/application/conversation-export.js";
 
 export const authenticatedServices = Symbol("authenticated services");
 type HttpRequest = Request & { requestId?: string };
@@ -32,11 +40,12 @@ const uuid =
 export interface AuthenticatedServices {
   auth: Authentication;
   client: PrismaClient;
+  images: PrismaImageStore;
   conversations: PrismaConversationRepository;
   secure: boolean;
   registration: boolean;
   executor?: AuthenticatedGeneration;
-  model?: PublicModel;
+  models: readonly PublicModel[];
   onApplicationShutdown(): Promise<void>;
 }
 
@@ -46,6 +55,118 @@ export class AuthenticatedController {
     @Inject(authenticatedServices)
     private readonly services: AuthenticatedServices,
   ) {}
+
+  private uploadsInFlight = 0;
+  private uploadWindow = 0;
+  private uploadAttempts = 0;
+
+  @Post("attachments")
+  async uploadImage(@Req() request: Request) {
+    const { principalId } = await this.identity(request);
+    const size = Number(request.headers["content-length"]);
+    if (
+      !Number.isSafeInteger(size) ||
+      size < 1 ||
+      size > imageLimits.fileBytes ||
+      request.headers["content-encoding"] ||
+      request.headers["transfer-encoding"]
+    )
+      throw new AuthError(
+        413,
+        "INVALID_IMAGE",
+        "Choose a JPEG or PNG image up to 5 MiB.",
+      );
+    const now = Date.now();
+    if (now >= this.uploadWindow) {
+      this.uploadWindow = now + 60_000;
+      this.uploadAttempts = 0;
+    }
+    if (this.uploadsInFlight >= 2 || this.uploadAttempts >= 30)
+      throw new AuthError(
+        429,
+        "UPLOAD_LIMIT",
+        "Too many uploads. Try again shortly.",
+      );
+    this.uploadsInFlight++;
+    this.uploadAttempts++;
+    const timeout = setTimeout(() => request.destroy(), 15_000);
+    try {
+      const bytes = Buffer.alloc(size);
+      let used = 0;
+      for await (const chunk of request as AsyncIterable<unknown>) {
+        if (!Buffer.isBuffer(chunk) || used + chunk.length > size)
+          throw new AuthError(
+            413,
+            "INVALID_IMAGE",
+            "The upload exceeded the image size limit.",
+          );
+        chunk.copy(bytes, used);
+        used += chunk.length;
+      }
+      if (used !== size)
+        throw new AuthError(400, "INVALID_IMAGE", "The upload was incomplete.");
+      clearTimeout(timeout);
+      const rawName = request.headers["x-elfi-filename"];
+      let name = "image";
+      if (typeof rawName === "string" && rawName.length <= 1024) {
+        try {
+          name = decodeURIComponent(rawName);
+        } catch {
+          /* Use a safe generic filename. */
+        }
+      }
+      const image = await normalizeImage(bytes, name).catch(() => {
+        throw new AuthError(
+          400,
+          "INVALID_IMAGE",
+          "Choose a valid, non-animated JPEG or PNG within the image limits.",
+        );
+      });
+      await this.identity(request);
+      const saved = await this.services.images.stage(principalId, image);
+      if (!saved)
+        throw new AuthError(
+          429,
+          "IMAGE_STORAGE_LIMIT",
+          "Your private image storage limit was reached.",
+        );
+      return { data: saved };
+    } finally {
+      clearTimeout(timeout);
+      this.uploadsInFlight--;
+    }
+  }
+
+  @Get("attachments/:id")
+  async image(
+    @Req() request: Request,
+    @Param("id") id: string,
+    @Res() response: Response,
+  ) {
+    const { principalId } = await this.identity(request);
+    if (!uuid.test(id)) throw notFound();
+    const image = await this.services.images.read(principalId, id);
+    if (!image) throw notFound();
+    response.setHeader("Cache-Control", "private, no-store");
+    response.setHeader("X-Content-Type-Options", "nosniff");
+    response.type(image.mediaType).send(Buffer.from(image.bytes));
+  }
+
+  @Post("attachments/:id/remove")
+  @HttpCode(204)
+  async removeImage(
+    @Req() request: Request,
+    @Param("id") id: string,
+    @Body() body: unknown,
+  ) {
+    const { principalId } = await this.identity(request);
+    emptyBody(body);
+    if (
+      !uuid.test(id) ||
+      !(await this.services.images.discard(principalId, id)).count
+    )
+      throw notFound();
+  }
 
   private token(request: Request): string | undefined {
     return readSessionCookie(request.headers.cookie, this.services.secure);
@@ -136,16 +257,53 @@ export class AuthenticatedController {
   @Get("models")
   async models(@Req() request: Request) {
     const identity = await this.identity(request);
+    if (
+      !identity.generationEnabled ||
+      !this.services.executor?.allows(identity.principalId)
+    )
+      return { data: { models: [] } };
+    const account = await this.services.client.userAccount.findUnique({
+      where: { principalId: identity.principalId },
+      select: { preferredModelId: true },
+    });
     return {
       data: {
-        models:
-          identity.generationEnabled &&
-          this.services.executor?.allows(identity.principalId) &&
-          this.services.model
-            ? [this.services.model]
-            : [],
+        models: this.services.models.map((model) => ({
+          ...model,
+          ...(model.id === account?.preferredModelId
+            ? { preferred: true }
+            : {}),
+        })),
       },
     };
+  }
+
+  @Post("models/preference")
+  @HttpCode(204)
+  async preferModel(@Req() request: Request, @Body() body: unknown) {
+    const identity = await this.identity(request);
+    if (
+      !identity.generationEnabled ||
+      !this.services.executor?.allows(identity.principalId)
+    )
+      throw notFound();
+    if (
+      !body ||
+      typeof body !== "object" ||
+      Object.keys(body).length !== 1 ||
+      !("modelId" in body) ||
+      typeof body.modelId !== "string" ||
+      !this.services.models.some((model) => model.id === body.modelId)
+    )
+      throw new AuthError(
+        400,
+        "UNSUPPORTED_CAPABILITY",
+        "This model is unavailable.",
+      );
+    await this.services.client.userAccount.update({
+      where: { principalId: identity.principalId },
+      data: { preferredModelId: body.modelId },
+    });
   }
 
   @Get("conversations")
@@ -165,6 +323,7 @@ export class AuthenticatedController {
           principalId,
           limit,
           query.cursor,
+          true,
         ),
       };
     } catch (error) {
@@ -172,6 +331,86 @@ export class AuthenticatedController {
         throw invalidQuery();
       throw error;
     }
+  }
+
+  @Post("conversations/search")
+  @HttpCode(200)
+  async searchConversations(
+    @Req() request: Request,
+    @Body() query: Record<string, unknown> | null,
+  ) {
+    const { principalId } = await this.identity(request);
+    if (!query || typeof query !== "object" || Array.isArray(query))
+      throw invalidQuery();
+    const text = typeof query.q === "string" ? query.q.trim() : "";
+    if (
+      !text ||
+      Array.from(text).length > 120 ||
+      /[\p{Cc}\uD800-\uDFFF]/u.test(text) ||
+      Object.keys(query).some((key) => !["q", "cursor"].includes(key)) ||
+      (query.cursor !== undefined &&
+        (typeof query.cursor !== "string" ||
+          !/^[\w-]{1,160}$/.test(query.cursor)))
+    )
+      throw invalidQuery();
+    try {
+      return {
+        data: await this.services.conversations.search(
+          principalId,
+          text,
+          20,
+          query.cursor,
+        ),
+      };
+    } catch (error: unknown) {
+      if (error instanceof PersistenceError && error.code === "CONFLICT")
+        throw invalidQuery();
+      throw new AuthError(
+        503,
+        "CONVERSATION_SEARCH_UNAVAILABLE",
+        "Search is temporarily unavailable.",
+      );
+    }
+  }
+
+  @Get("conversations/:id/export")
+  async exportConversation(
+    @Req() request: Request,
+    @Param("id") id: string,
+    @Query() query: Record<string, unknown>,
+    @Res() response: Response,
+  ) {
+    const { principalId } = await this.identity(request);
+    if (!uuid.test(id)) throw notFound();
+    const format = query.format;
+    if (
+      Object.keys(query).length !== 1 ||
+      (format !== "md" && format !== "txt")
+    )
+      throw invalidQuery();
+    const result = await this.services.conversations.exportConversation(
+      principalId,
+      id,
+    );
+    if (!result) throw notFound();
+    if (result === "oversized")
+      throw new AuthError(
+        413,
+        "CONVERSATION_EXPORT_TOO_LARGE",
+        "This conversation exceeds the export limit.",
+      );
+    response.setHeader(
+      "Content-Type",
+      format === "md"
+        ? "text/markdown; charset=utf-8"
+        : "text/plain; charset=utf-8",
+    );
+    response.setHeader(
+      "Content-Disposition",
+      exportDisposition(result.title, format),
+    );
+    response.setHeader("X-Content-Type-Options", "nosniff");
+    response.send(serializeConversationExport(result, format));
   }
 
   @Get("conversations/:id")
@@ -182,6 +421,54 @@ export class AuthenticatedController {
   ) {
     if (query.before !== undefined) throw invalidQuery();
     return this.messages(request, id, query);
+  }
+
+  @Post("conversations/:id/update")
+  @HttpCode(200)
+  async updateConversation(
+    @Req() request: Request,
+    @Param("id") id: string,
+    @Body() body: unknown,
+  ) {
+    const { principalId } = await this.identity(request);
+    if (!uuid.test(id)) throw notFound();
+    const change = parseConversationUpdate(body);
+    if (!change)
+      throw new AuthError(
+        400,
+        "INVALID_CONVERSATION_UPDATE",
+        "Enter a title of 1 to 120 characters or select a pin state.",
+      );
+    const result = await this.services.conversations.updateConversation(
+      principalId,
+      id,
+      change,
+    );
+    if (!result) throw notFound();
+    return { data: result };
+  }
+
+  @Post("conversations/:id/delete")
+  @HttpCode(204)
+  async deleteConversation(
+    @Req() request: Request,
+    @Param("id") id: string,
+    @Body() body: unknown,
+  ) {
+    const { principalId } = await this.identity(request);
+    if (!uuid.test(id)) throw notFound();
+    emptyBody(body);
+    const outcome = await this.services.conversations.deleteConversation(
+      principalId,
+      id,
+    );
+    if (outcome === "missing") throw notFound();
+    if (outcome === "active")
+      throw new AuthError(
+        409,
+        "CONVERSATION_ACTIVE",
+        "Stop the current response or wait for it to finish before deleting.",
+      );
   }
 
   @Get("conversations/:id/messages")
@@ -239,11 +526,14 @@ export class AuthenticatedController {
         acceptedAt: true,
         startedAt: true,
         finishedAt: true,
+        safeErrorCode: true,
         firstTextLatencyMs: true,
         totalDurationMs: true,
         inputTokens: true,
         outputTokens: true,
         totalTokens: true,
+        reasoningTokens: true,
+        cachedTokens: true,
       },
     });
     if (!run) throw notFound();
@@ -284,7 +574,7 @@ export class AuthenticatedController {
         !current.generationEnabled ||
         !executor.allows(current.principalId)
       )
-        session.cancel();
+        session.cancel("session_invalid");
       deadline = Math.min(
         current.idleExpiresAt.getTime(),
         current.absoluteExpiresAt.getTime(),
@@ -294,7 +584,7 @@ export class AuthenticatedController {
       clearTimeout(expiry);
       if (ended) return;
       expiry = setTimeout(
-        () => session.cancel(),
+        () => session.cancel("session_invalid"),
         Math.max(0, deadline - Date.now()),
       );
       expiry.unref();
@@ -304,7 +594,7 @@ export class AuthenticatedController {
       const wait = Math.min(5_000, Math.max(0, deadline - Date.now()));
       timer = setTimeout(() => {
         if (Date.now() >= deadline) {
-          session.cancel();
+          session.cancel("session_invalid");
           return;
         }
         void check().then(
@@ -312,13 +602,13 @@ export class AuthenticatedController {
             armExpiry();
             schedule();
           },
-          () => session.cancel(),
+          () => session.cancel("session_invalid"),
         );
       }, wait);
       timer.unref();
     };
     try {
-      await check().catch(() => session.cancel());
+      await check().catch(() => session.cancel("session_invalid"));
       armExpiry();
       schedule();
       await handlePreparedGenerationStream(

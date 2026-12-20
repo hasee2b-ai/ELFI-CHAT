@@ -248,6 +248,14 @@ export function AuthForm({
               )}
             </div>
           )}
+          <button
+            className="system-appearance"
+            type="button"
+            aria-pressed={theme === "system"}
+            onClick={() => changeTheme("system")}
+          >
+            System appearance
+          </button>
         </section>
       </div>
     </main>

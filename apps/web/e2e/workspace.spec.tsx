@@ -17,8 +17,10 @@ test("appearance persists and system follows the operating system", async ({
     page.getByRole("button", { name: "Switch to light mode" }),
   ).toBeVisible();
   await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
-  await page.getByRole("button", { name: "Appearance options" }).click();
-  await page.getByRole("menuitemradio", { name: "System" }).click();
+  await expect(
+    page.getByRole("button", { name: "Appearance options" }),
+  ).toHaveCount(0);
+  await page.getByRole("button", { name: "System appearance" }).click();
   await page.emulateMedia({ colorScheme: "dark" });
   await expect
     .poll(() =>
@@ -53,11 +55,10 @@ test("theme control works by keyboard without View Transitions", async ({
   await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
   await page.keyboard.press("Space");
   await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
-  await page.getByRole("button", { name: "Appearance options" }).click();
-  await page.keyboard.press("ArrowDown");
-  await page.keyboard.press("ArrowDown");
-  await page.keyboard.press("Escape");
-  await expect(page.getByRole("menu", { name: "Appearance" })).toHaveCount(0);
+  const system = page.getByRole("button", { name: "System appearance" });
+  await system.focus();
+  await page.keyboard.press("Enter");
+  await expect(system).toHaveAttribute("aria-pressed", "true");
 });
 
 test("rapid theme activation stays consistent with reduced motion", async ({
@@ -248,7 +249,7 @@ test("isolated populated conversation fixture stays within the transcript rail",
   });
 });
 
-for (const width of [1920, 1366, 768, 390, 320]) {
+for (const width of [1920, 1366, 1024, 768, 390, 320]) {
   test(`workspace reflows without horizontal overflow at ${width}px`, async ({
     page,
   }) => {
@@ -261,7 +262,7 @@ for (const width of [1920, 1366, 768, 390, 320]) {
             ? 844
             : width === 768
               ? 1024
-              : width === 1366
+              : width === 1366 || width === 1024
                 ? 768
                 : 1080,
     });
@@ -287,24 +288,25 @@ for (const width of [1920, 1366, 768, 390, 320]) {
     expect(
       await page.evaluate(() => document.documentElement.scrollWidth),
     ).toBeLessThanOrEqual(width);
-    if (width === 1366 || width === 390) {
-      await page.screenshot({
-        path: `test-results/elfi-${width}-light.png`,
-        fullPage: true,
-      });
-      await page.getByRole("button", { name: "Switch to dark mode" }).click();
-      await expect(page.locator(".composer")).toHaveCSS(
-        "background-color",
-        "rgb(34, 34, 32)",
-      );
-      await expect(page.locator("html")).not.toHaveAttribute(
-        "data-theme-transition",
-        "active",
-      );
-      await page.screenshot({
-        path: `test-results/elfi-${width}-dark.png`,
-        fullPage: true,
-      });
-    }
+    await page.screenshot({
+      path: `test-results/phase08f/empty-${width}-light.png`,
+      fullPage: true,
+    });
+    await page.getByRole("button", { name: "Switch to dark mode" }).click();
+    await expect(page.locator(".composer")).toHaveCSS(
+      "background-color",
+      "rgb(34, 34, 32)",
+    );
+    await expect(page.locator("html")).not.toHaveAttribute(
+      "data-theme-transition",
+      "active",
+    );
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth),
+    ).toBeLessThanOrEqual(width);
+    await page.screenshot({
+      path: `test-results/phase08f/empty-${width}-dark.png`,
+      fullPage: true,
+    });
   });
 }

@@ -1,6 +1,6 @@
 # ELFI CHAT controlled roadmap
 
-The product owner accepted Phase 07 authentication, the account interface, and live authenticated chat in the restricted loopback pilot. Phase 08 requires separate authorization. The sequence below remains authoritative.
+The product owner accepted Phase 07 authentication and the restricted loopback pilot, followed by Phase 08A through Phase 08F. The Phase 08 closure audit and local Git checkpoint are authorized. The original Phase 00–11 sequence remains authoritative.
 
 The product owner approved this implementation order. Do not reorder phases without explicit approval. Each phase starts only after separate authorization and must pass its stated quality gates.
 
@@ -52,17 +52,14 @@ PostgreSQL-backed opaque sessions, Argon2id credentials, same-origin CSRF protec
 
 ## 08 — Advanced chat features
 
-Approved backlog for separate reviewed implementation checkpoints:
-
-- Full assistant-response copy button.
-- Conversation pinning and unpinning.
-- Conversation deletion with confirmation.
-- Conversation renaming and search.
-- Floating scroll-to-bottom control.
-- Intelligent transcript auto-scrolling.
-- Prompt editing and response regeneration.
-- SenseNova image input with secure attachment handling.
-- Image previews, drag-and-drop, and clipboard paste.
+- **08A — Assistant response actions** (owner accepted). Copy the canonical Markdown of completed responses and retained interrupted or failed answers.
+- **08B — Advanced chat experience** (owner accepted). Transcript following, scroll to bottom, and authenticated latest-response regeneration.
+- **08C — Conversation management** (owner accepted). Authenticated pinning, renaming and permanent deletion.
+- **08D — Advanced conversation interactions** (owner accepted). Conversation search, non-destructive edit-and-resend, and Markdown and plain-text export. A full branch tree and response-version navigation remain outside this checkpoint.
+- **08E — Secure multimodal image input** (owner accepted). SenseNova image input, private attachments, previews, drag-and-drop, and clipboard paste. The owner verified live image analysis on Flash-Lite after the timeout correction.
+- **08E.1 — Multi-model integration** (owner accepted with documented limitation). Retain Flash-Lite and add pilot-gated Flash, model preferences, model-specific reasoning, durable attribution, and optional usage subsets. Live Flash verification requires separate approval.
+- **08F — Integration and refinement** (owner accepted). Refined appearance, composer, transcript, attachment previews, menus, dialogs, search, and scrollbars.
+- **08G — Final audit and Git checkpoint** (local verification complete). Verified the full migration chain, security boundaries, and 281 distinct automated tests. Flash 6.9 application image reliability remains open. Before production launch, demonstrate reliability or explicitly restrict the production capability. See the [acceptance evidence](SENSENOVA_EVIDENCE.md#phase-08-acceptance-boundary).
 
 Previously listed Markdown, model catalog, capability-driven controls, stream recovery, and tool integrations remain subject to separate review and authorization.
 

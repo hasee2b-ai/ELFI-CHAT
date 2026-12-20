@@ -1,11 +1,18 @@
-import type { GenerationMessage } from "../../generation/application/contracts.js";
+import type { ImageSummary, PromptImage } from "./image-policy.js";
+import type {
+  GenerationMessage,
+  TokenUsage,
+} from "../../generation/application/contracts.js";
 import type { ReasoningEffort } from "../../generation/domain/reasoning.js";
 
 export interface ConversationSummary {
   id: string;
   title: string;
   lastActivityAt: string;
+  pinnedAt?: string;
 }
+
+export type ConversationUpdate = { title: string } | { pinned: boolean };
 
 export interface StoredMessage {
   id: string;
@@ -14,16 +21,31 @@ export interface StoredMessage {
   content: string;
   status: "completed" | "streaming" | "interrupted" | "failed";
   errorCode?: string;
+  inherited?: boolean;
+  modelId?: string;
+  images?: ImageSummary[];
   firstTextLatencyMs?: number;
   totalDurationMs?: number;
   reasoningEffort?: ReasoningEffort;
-  usage?: { inputTokens?: number; outputTokens?: number; totalTokens?: number };
+  usage?: TokenUsage;
 }
 
 export interface AcceptedRun {
   conversationId: string;
   userMessageId: string;
   assistantMessageId: string;
+}
+
+export interface RegenerationTarget {
+  userMessageId: string;
+  userSequence: number;
+  content: string;
+}
+
+export interface ForkPrompt {
+  readonly conversationId: string;
+  readonly messageId: string;
+  readonly maxMessages: number;
 }
 
 export interface TerminalRecord {
@@ -33,7 +55,7 @@ export interface TerminalRecord {
   safeErrorCode?: string;
   firstTextLatencyMs?: number;
   totalDurationMs: number;
-  usage?: { inputTokens?: number; outputTokens?: number; totalTokens?: number };
+  usage?: TokenUsage;
 }
 
 /** Application boundary; Prisma types remain in the infrastructure adapter. */
@@ -58,7 +80,28 @@ export interface ConversationRepository {
     ownerId: string,
     conversationId: string,
     maxMessages: number,
+    beforeUserSequence?: number,
+    recordImageLoad?: (durationMs: number) => void,
   ): Promise<GenerationMessage[] | null>;
+  regenerationTarget(
+    ownerId: string,
+    conversationId: string,
+    assistantMessageId: string,
+  ): Promise<RegenerationTarget | null>;
+  regenerationImages?(
+    ownerId: string,
+    messageId: string,
+  ): Promise<PromptImage[]>;
+  resolveImages?(
+    ownerId: string,
+    ids: readonly string[],
+    sourceMessageId?: string,
+  ): Promise<PromptImage[]>;
+  forkContext?(
+    ownerId: string,
+    source: ForkPrompt,
+    recordImageLoad?: (durationMs: number) => void,
+  ): Promise<GenerationMessage[]>;
   findIdempotency(
     ownerId: string,
     key: string,
@@ -72,6 +115,9 @@ export interface ConversationRepository {
     key: string;
     requestHash: string;
     runId: string;
+    regenerateAssistantId?: string;
+    fork?: ForkPrompt;
+    attachmentIds?: readonly string[];
   }): Promise<AcceptedRun>;
   markRunning(runId: string): Promise<void>;
   finish(record: TerminalRecord): Promise<boolean>;

@@ -26,6 +26,42 @@ function frames(chunks: readonly string[]): Response {
 }
 
 describe("local ChatService transport", () => {
+  it("formats a long account allowance wait in hours and minutes", async () => {
+    const fetcher = vi.fn<typeof fetch>(async () =>
+      Response.json(
+        { error: { code: "QUOTA_EXCEEDED" } },
+        { status: 429, headers: { "Retry-After": "8099" } },
+      ),
+    );
+    await expect(
+      new LocalChatService(fetcher, true).submit(
+        "fixture question",
+        () => {},
+        options,
+      ),
+    ).rejects.toThrow("Request allowance used. Try again in 2h 15m.");
+  });
+
+  it("keeps provider 429 feedback separate from local quota countdowns", async () => {
+    const fetcher = vi.fn<typeof fetch>(async () =>
+      Response.json(
+        {
+          error: { code: "PROVIDER_RATE_LIMITED" },
+        },
+        { status: 429, headers: { "Retry-After": "36000" } },
+      ),
+    );
+    await expect(
+      new LocalChatService(fetcher, true).submit(
+        "fixture question",
+        () => {},
+        options,
+      ),
+    ).rejects.toThrow(
+      "The AI provider is limiting requests. Try again later. Error code: PROVIDER_RATE_LIMITED.",
+    );
+  });
+
   it("streams ordered versioned events and retains real usage values", async () => {
     const runId = "fixture-run";
     const events = [
@@ -112,7 +148,7 @@ describe("local ChatService transport", () => {
         (event) => received.push(event),
         options,
       ),
-    ).rejects.toThrow("interrupted");
+    ).rejects.toThrow("Response order was invalid.");
     expect(received).toEqual([{ type: "accepted" }]);
   });
 
@@ -142,8 +178,33 @@ describe("local ChatService transport", () => {
           () => undefined,
           options,
         ),
-      ).rejects.toThrow("interrupted");
+      ).rejects.toThrow("Response order was invalid.");
     }
+  });
+
+  it("recovers a saved timeout without resubmitting an interrupted account run", async () => {
+    const id = "c3202a1f-633d-45e2-8b0a-40587420b2a0";
+    const started = `data: ${JSON.stringify({ version: 1, type: "run.started", runId: id, sequence: 1 })}\n\n`;
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(frames([started]))
+      .mockResolvedValueOnce(
+        Response.json({
+          id,
+          status: "TIMED_OUT",
+          safeErrorCode: "PROVIDER_TIMEOUT",
+        }),
+      );
+    await expect(
+      new LocalChatService(fetcher, true).submit(
+        "fixture question",
+        () => {},
+        options,
+      ),
+    ).rejects.toThrow("PROVIDER_TIMEOUT");
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(fetcher.mock.calls[1]?.[0]).toMatch(new RegExp(`/runs/${id}$`));
+    expect(fetcher.mock.calls[1]?.[1]?.method).toBeUndefined();
   });
 
   it("does not accept malformed catalog metadata or missing model selection", async () => {

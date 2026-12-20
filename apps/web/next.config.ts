@@ -2,6 +2,8 @@ import type { NextConfig } from "next";
 
 const config: NextConfig = {
   poweredByHeader: false,
+  // Leave headroom for the API?s longest 120-second generation deadline.
+  experimental: { proxyTimeout: 150_000 },
   async rewrites() {
     if (process.env.ELFI_AUTH_WEB !== "true") return [];
     const port = process.env.ELFI_AUTH_API_PORT ?? "4000";

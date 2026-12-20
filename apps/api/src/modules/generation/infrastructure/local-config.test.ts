@@ -1,6 +1,36 @@
 import { describe, expect, it } from "vitest";
 import { parseLocalInferenceConfig } from "./local-config.js";
 import { createSenseNovaCatalog } from "./sensenova-catalog.js";
+import { configuredExecution } from "../../auth/infrastructure/auth-config.js";
+
+it("admits Flash only through an explicit international restricted-pilot rollout", () => {
+  const values = {
+    ELFI_AUTH_PAID_INFERENCE: "true",
+    ELFI_AUTH_DAILY_CEILING: "5",
+    ELFI_AUTH_FLASH_69: "true",
+    SENSENOVA_API_KEY: "fixture-key",
+    SENSENOVA_MODEL: "sensenova-6.8-flash-lite",
+    SENSENOVA_REGION: "international",
+  };
+  expect(
+    configuredExecution(values)?.publicModels.map((model) => model.id),
+  ).toEqual(["sensenova-6.8-flash-lite"]);
+  const execution = configuredExecution(values, true);
+  expect(execution?.publicModels.map((model) => model.id)).toEqual([
+    "sensenova-6.8-flash-lite",
+    "sensenova-6.9-flash",
+  ]);
+  expect(execution?.catalog.get("sensenova-6.9-flash")?.thinking).toEqual({
+    kind: "effort",
+    values: ["none", "low", "high", "max"],
+    default: "high",
+  });
+  expect(execution?.catalog.get("unknown")).toBeUndefined();
+  expect(
+    configuredExecution({ ...values, SENSENOVA_REGION: "mainland_china" }, true)
+      ?.publicModels,
+  ).toHaveLength(1);
+});
 
 const valid: NodeJS.ProcessEnv = {
   NODE_ENV: "development",

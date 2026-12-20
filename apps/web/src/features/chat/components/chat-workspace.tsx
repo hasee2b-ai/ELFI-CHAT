@@ -9,12 +9,16 @@ import type {
   ChatService,
   GenerationState,
 } from "../types";
+import { useImageDraft } from "./chat-images";
+import type { ChatImage } from "../types";
 import { MessageComposer } from "./message-composer";
 import { MessageTranscript } from "./message-transcript";
+import { useTranscriptScroll } from "./use-transcript-scroll";
 
 export function ChatWorkspace({
   service,
   models,
+  onModelPreference,
   resetVersion,
   conversationId,
   restoredMessages,
@@ -24,36 +28,36 @@ export function ChatWorkspace({
   hasOlder = false,
   olderLoading = false,
   onLoadOlder,
+  regenerationEnabled = false,
 }: {
   service?: ChatService;
   models?: readonly ChatModel[];
+  onModelPreference?: (modelId: string) => Promise<void>;
   resetVersion: number;
   conversationId?: string;
   restoredMessages?: readonly ChatMessage[];
-  onConversationAccepted?: (id: string) => void;
+  onConversationAccepted?: (id: string, forked?: boolean) => void;
   onBusyChange?: (busy: boolean) => void;
   onGenerationSettled?: () => void;
   hasOlder?: boolean;
   olderLoading?: boolean;
   onLoadOlder?: () => void;
+  regenerationEnabled?: boolean;
 }) {
   const [draft, setDraft] = useState("");
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [generation, setGeneration] = useState<GenerationState>({
     status: "idle",
   });
-  const [usage, setUsage] = useState<{
-    inputTokens?: number;
-    outputTokens?: number;
-    totalTokens?: number;
-  }>();
   const pending = useRef(false);
   const activeAbort = useRef<AbortController | null>(null);
-  const [selectedModelId, setSelectedModelId] = useState(models?.[0]?.id);
+  const [selectedModelId, setSelectedModelId] = useState<string>();
+  const preferenceWrite = useRef(Promise.resolve());
+  const [modelFeedback, setModelFeedback] = useState("");
   const effectiveModelId = models?.length
     ? models.some((model) => model.id === selectedModelId)
       ? selectedModelId
-      : models[0].id
+      : (models.find((model) => model.preferred)?.id ?? models[0].id)
     : undefined;
   const thinking = models?.find(
     (model) => model.id === effectiveModelId,
@@ -66,15 +70,57 @@ export function ChatWorkspace({
         ? preferredEffort
         : thinking.default
       : undefined;
-  const transcriptScroll = useRef<HTMLDivElement>(null);
-  const followTranscript = useRef(true);
+  function chooseModel(id: string) {
+    const model = models?.find((candidate) => candidate.id === id);
+    if (!model || id === effectiveModelId) return;
+    const compatible =
+      model.thinking.kind === "effort" &&
+      reasoningEffort &&
+      model.thinking.values.includes(reasoningEffort);
+    const fallback =
+      model.thinking.kind === "effort" ? model.thinking.default : undefined;
+    if (!compatible) setPreferredEffort(fallback);
+    setModelFeedback(
+      !compatible && fallback ? `Reasoning changed to ${fallback}.` : "",
+    );
+    setSelectedModelId(id);
+    if (onModelPreference) {
+      preferenceWrite.current = preferenceWrite.current
+        .then(() => onModelPreference(id))
+        .catch(() => {
+          setModelFeedback("Model preference could not be saved.");
+        });
+    }
+  }
+  const {
+    viewport,
+    content,
+    showJump,
+    followLatest,
+    pauseFollowing,
+    trackScroll,
+  } = useTranscriptScroll(messages.length > 0);
   const previousReset = useRef(resetVersion);
+  const latestMessage = messages.at(-1);
+  const busy =
+    generation.status === "submitting" ||
+    generation.status === "streaming" ||
+    generation.status === "cancelling";
+  const regenerateAssistantId =
+    regenerationEnabled &&
+    service &&
+    effectiveModelId &&
+    conversationId &&
+    !busy &&
+    latestMessage?.role === "assistant" &&
+    latestMessage.status !== "streaming"
+      ? latestMessage.storedId
+      : undefined;
 
   useEffect(() => {
     if (restoredMessages && !pending.current) {
       setMessages([...restoredMessages]);
       setGeneration({ status: "idle" });
-      setUsage(undefined);
     }
   }, [restoredMessages]);
 
@@ -82,24 +128,50 @@ export function ChatWorkspace({
     if (previousReset.current === resetVersion) return;
     previousReset.current = resetVersion;
     if (!pending.current) {
+      followLatest();
       setMessages([]);
       setGeneration({ status: "idle" });
-      setUsage(undefined);
     }
-  }, [resetVersion]);
+  }, [resetVersion, followLatest]);
 
-  useEffect(() => {
-    const element = transcriptScroll.current;
-    if (element && followTranscript.current)
-      element.scrollTop = element.scrollHeight;
-  }, [messages]);
+  const imageDraft = useImageDraft();
+  const imageInput = Boolean(
+    models?.find((model) => model.id === effectiveModelId)?.imageInput,
+  );
 
-  async function submit() {
-    if (!service || pending.current || !draft.trim()) return;
+  async function submit(
+    targetId?: string,
+    edit?: {
+      id: string;
+      text: string;
+      images: ChatImage[];
+      accepted: () => void;
+    },
+  ) {
+    if (
+      !service ||
+      pending.current ||
+      (!edit && !targetId && imageDraft.uploading) ||
+      (edit
+        ? !regenerationEnabled ||
+          !conversationId ||
+          !effectiveModelId ||
+          !edit.text.trim()
+        : targetId
+          ? targetId !== regenerateAssistantId
+          : !draft.trim())
+    )
+      return;
     pending.current = true;
     onBusyChange?.(true);
-    followTranscript.current = true;
-    const text = draft;
+    followLatest();
+    const text = edit?.text ?? (targetId ? "" : draft);
+    const images = edit?.images ?? (targetId ? [] : imageDraft.images);
+    if (images.length && !imageInput) {
+      pending.current = false;
+      onBusyChange?.(false);
+      return;
+    }
     const messageId = crypto.randomUUID();
     const assistantId = crypto.randomUUID();
     const startedAt = performance.now();
@@ -113,43 +185,80 @@ export function ChatWorkspace({
     const history = messages
       .filter((item) => item.status === "completed")
       .map((item) => ({ role: item.role, content: item.content }));
-    setMessages((current) => [
-      ...current,
-      { id: messageId, role: "user", content: text, status: "completed" },
+    const newAttempt: ChatMessage[] = [
+      ...(targetId
+        ? []
+        : [
+            {
+              id: messageId,
+              role: "user",
+              content: text,
+              ...(images.length ? { images } : {}),
+              status: "completed",
+            } as const,
+          ]),
       {
         id: assistantId,
         role: "assistant",
+        modelId: effectiveModelId,
         reasoningEffort,
         content: "",
         status: "streaming",
         timing: { startedAt },
       },
-    ]);
-    setDraft("");
-    setUsage(undefined);
+    ];
+    if (!edit) setMessages((current) => [...current, ...newAttempt]);
+    if (!targetId && !edit) setDraft("");
+
     setGeneration({ status: "submitting", messageId: assistantId });
     try {
       await service.submit(
         text,
         (event) => {
           if (event.type === "accepted") {
+            if (edit && !event.conversationId) return;
             accepted = true;
+            if (edit) edit.accepted();
+            else if (!targetId && images.length) imageDraft.reset(true);
             if (event.conversationId)
-              onConversationAccepted?.(event.conversationId);
+              onConversationAccepted?.(event.conversationId, Boolean(edit));
+            const storedId = event.assistantMessageId;
+            const storedUserId = event.userMessageId;
+            if (storedId || storedUserId)
+              setMessages((current) =>
+                (edit ? newAttempt : current).map((item) =>
+                  item.id === messageId && item.role === "user" && storedUserId
+                    ? { ...item, storedId: storedUserId }
+                    : item.id === assistantId && item.role === "assistant"
+                      ? { ...item, storedId }
+                      : item,
+                ),
+              );
             return;
           }
           if (event.type === "usage") {
-            setUsage({
-              inputTokens: event.inputTokens,
-              outputTokens: event.outputTokens,
-              totalTokens: event.totalTokens,
-            });
+            setMessages((current) =>
+              current.map((item) =>
+                item.id === assistantId && item.role === "assistant"
+                  ? {
+                      ...item,
+                      usage: {
+                        reasoningTokens: event.reasoningTokens,
+                        cachedTokens: event.cachedTokens,
+                        inputTokens: event.inputTokens,
+                        outputTokens: event.outputTokens,
+                        totalTokens: event.totalTokens,
+                      },
+                    }
+                  : item,
+              ),
+            );
             return;
           }
           if (event.type === "delta") {
             if (!event.content) return;
             accepted = true;
-            firstTextSeconds ??= elapsedSeconds();
+            if (event.content.trim()) firstTextSeconds ??= elapsedSeconds();
             setGeneration({ status: "streaming", messageId: assistantId });
             setMessages((current) => {
               return current.map((item) =>
@@ -210,7 +319,15 @@ export function ChatWorkspace({
               modelId: effectiveModelId,
               reasoningEffort,
               ...(conversationId ? { conversationId } : {}),
-              messages: [...history, { role: "user", content: text }],
+              ...(targetId ? { regenerateAssistantId: targetId } : {}),
+              ...(edit ? { editUserMessageId: edit.id } : {}),
+              ...(images.length
+                ? { attachmentIds: images.map((image) => image.id) }
+                : {}),
+              messages:
+                targetId || edit
+                  ? []
+                  : [...history, { role: "user", content: text }],
               signal: abort.signal,
             }
           : undefined,
@@ -248,11 +365,15 @@ export function ChatWorkspace({
             (item) => item.id !== messageId && item.id !== assistantId,
           ),
         );
-        setDraft((current) => current || text);
+        if (!targetId && !edit) setDraft((current) => current || text);
         setGeneration({
           status: "failed",
-          messageId,
-          reason: `${reason.endsWith(".") ? reason : `${reason}.`} Your draft was kept.`,
+          messageId: targetId ? assistantId : messageId,
+          reason: edit
+            ? `${reason.endsWith(".") ? reason : `${reason}.`} Your edit was kept.`
+            : targetId
+              ? reason
+              : `${reason.endsWith(".") ? reason : `${reason}.`} Your draft was kept.`,
         });
         return;
       }
@@ -301,33 +422,85 @@ export function ChatWorkspace({
       className={`chat-workspace ${messages.length ? "chat-active" : "chat-empty"}`}
     >
       {messages.length ? (
-        <div
-          className="transcript-scroll"
-          ref={transcriptScroll}
-          onScroll={(event) => {
-            const element = event.currentTarget;
-            followTranscript.current =
-              element.scrollHeight - element.scrollTop - element.clientHeight <
-              80;
-          }}
-        >
-          {hasOlder && (
+        <>
+          <div
+            className="transcript-scroll"
+            ref={viewport}
+            role="region"
+            aria-label="Conversation transcript"
+            tabIndex={0}
+            onScroll={trackScroll}
+          >
+            <div ref={content}>
+              {hasOlder && (
+                <button
+                  type="button"
+                  className="load-older"
+                  disabled={olderLoading}
+                  onClick={() => {
+                    pauseFollowing();
+                    onLoadOlder?.();
+                  }}
+                >
+                  {olderLoading
+                    ? "Loading earlier messages…"
+                    : "Load earlier messages"}
+                </button>
+              )}
+              <MessageTranscript
+                messages={messages}
+                busy={busy}
+                imageInput={imageInput}
+                models={models}
+                onEdit={
+                  regenerationEnabled &&
+                  service &&
+                  effectiveModelId &&
+                  conversationId
+                    ? (id, text, images, accepted) =>
+                        submit(undefined, { id, text, images, accepted })
+                    : undefined
+                }
+                {...(regenerateAssistantId
+                  ? {
+                      onRegenerate: () => {
+                        void submit(regenerateAssistantId);
+                      },
+                    }
+                  : {})}
+              />
+            </div>
+          </div>
+          <div className="transcript-jump-slot">
             <button
               type="button"
-              className="load-older"
-              disabled={olderLoading}
+              className="transcript-jump"
+              aria-label="Scroll to bottom"
+              aria-hidden={!showJump}
+              title="Scroll to bottom"
+              data-visible={showJump}
+              inert={!showJump}
               onClick={() => {
-                followTranscript.current = false;
-                onLoadOlder?.();
+                viewport.current?.focus({ preventScroll: true });
+                followLatest();
               }}
             >
-              {olderLoading
-                ? "Loading earlier messages…"
-                : "Load earlier messages"}
+              <svg
+                aria-hidden="true"
+                width="18"
+                height="18"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.7"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                <path d="M12 5v14m-5-5 5 5 5-5" />
+              </svg>
             </button>
-          )}
-          <MessageTranscript messages={messages} />
-        </div>
+          </div>
+        </>
       ) : (
         <div className="chat-welcome">
           <svg className="welcome-mark" viewBox="0 0 32 32" aria-hidden="true">
@@ -344,25 +517,26 @@ export function ChatWorkspace({
         onSubmit={() => {
           void submit();
         }}
+        imageDraft={imageInput ? imageDraft : undefined}
         available={Boolean(service)}
         models={models}
         selectedModelId={effectiveModelId}
-        onModelChange={setSelectedModelId}
+        onModelChange={chooseModel}
+        modelFeedback={modelFeedback}
         reasoning={
           thinking?.kind === "effort" && reasoningEffort !== undefined
             ? {
                 values: thinking.values,
                 value: reasoningEffort,
-                onChange: setPreferredEffort,
+                onChange: (effort) => {
+                  setPreferredEffort(effort);
+                  setModelFeedback("");
+                },
               }
             : undefined
         }
         onStop={stop}
-        busy={
-          generation.status === "submitting" ||
-          generation.status === "streaming" ||
-          generation.status === "cancelling"
-        }
+        busy={busy}
       />
       {generation.status === "failed" &&
         !messages.some(
@@ -373,23 +547,6 @@ export function ChatWorkspace({
         ) && (
           <p className="chat-error" role="alert">
             {generation.reason}
-          </p>
-        )}
-      {usage &&
-        (usage.inputTokens !== undefined ||
-          usage.outputTokens !== undefined ||
-          usage.totalTokens !== undefined) && (
-          <p className="chat-usage">
-            {usage.inputTokens !== undefined
-              ? `${usage.inputTokens} input tokens`
-              : "Input usage unavailable"}
-            {" · "}
-            {usage.outputTokens !== undefined
-              ? `${usage.outputTokens} output tokens`
-              : "Output usage unavailable"}
-            {usage.totalTokens !== undefined
-              ? ` · ${usage.totalTokens} total tokens`
-              : ""}
           </p>
         )}
     </div>

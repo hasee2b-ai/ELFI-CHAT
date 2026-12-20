@@ -1,10 +1,12 @@
 import { PrismaPg } from "@prisma/adapter-pg";
+import { randomUUID } from "node:crypto";
 import { PrismaClient } from "../dist/generated/prisma/index.js";
 import { bootstrap } from "../dist/bootstrap.js";
 import { PrismaAuthRepository } from "../dist/modules/auth/infrastructure/prisma-auth-repository.js";
 import { PasswordHasher } from "../dist/modules/auth/infrastructure/password-hasher.js";
 import { createSenseNovaCatalog } from "../dist/modules/generation/infrastructure/sensenova-catalog.js";
 import { GenerationError } from "../dist/modules/generation/application/generation-error.js";
+import { PrismaConversationRepository } from "../dist/modules/conversations/infrastructure/prisma-conversation-repository.js";
 
 const database = process.env.TEST_DATABASE_URL;
 const url = database && new URL(database);
@@ -37,6 +39,89 @@ try {
     where: { emailNormalized: email },
     data: { generationEnabled: true },
   });
+  const modelingEmail = "modeling@example.test";
+  await new PrismaAuthRepository(client).register(
+    modelingEmail,
+    await new PasswordHasher().hash(fixturePassword),
+  );
+  await client.userAccount.update({
+    where: { emailNormalized: modelingEmail },
+    data: { generationEnabled: true },
+  });
+  const managementEmail = "management@example.test";
+  await new PrismaAuthRepository(client).register(
+    managementEmail,
+    await new PasswordHasher().hash(fixturePassword),
+  );
+  const account = await client.userAccount.findUniqueOrThrow({
+    where: { emailNormalized: managementEmail },
+  });
+  const conversations = new PrismaConversationRepository(client);
+  for (const text of [
+    "Fixture title to manage",
+    "Fixture conversation to keep",
+    "Fixture inactive conversation",
+  ]) {
+    const runId = randomUUID();
+    await conversations.accept({
+      ownerId: account.principalId,
+      modelId: "fixture",
+      text,
+      key: randomUUID(),
+      requestHash: "1".repeat(64),
+      runId,
+    });
+    await conversations.finish({
+      runId,
+      status: "COMPLETED",
+      content:
+        text === "Fixture title to manage"
+          ? "Saved management reply.\n\nCafé notes.\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\n```js\nconst x = 1;\n```"
+          : "Saved management reply.",
+      totalDurationMs: 2,
+    });
+  }
+  const forkEmail = "forking@example.test";
+  await new PrismaAuthRepository(client).register(
+    forkEmail,
+    await new PasswordHasher().hash(fixturePassword),
+  );
+  const forkAccount = await client.userAccount.update({
+    where: { emailNormalized: forkEmail },
+    data: { generationEnabled: true },
+  });
+  let conversationId;
+  for (const [text, content] of [
+    ["Historical fork prompt", "Canonical historical answer"],
+    ["Original edit target", "Answer attached to original edit target"],
+    ["Later source question", "Answer after the edited position"],
+  ]) {
+    const runId = randomUUID();
+    const accepted = await conversations.accept({
+      ownerId: forkAccount.principalId,
+      conversationId,
+      modelId: "fixture",
+      text,
+      key: randomUUID(),
+      requestHash: "3".repeat(64),
+      runId,
+      reasoningEffort: "high",
+    });
+    conversationId = accepted.conversationId;
+    await conversations.finish({
+      runId,
+      status: "COMPLETED",
+      content,
+      totalDurationMs: 2,
+    });
+  }
+  // Imported history predates today's fixture admissions.
+  await client.$executeRaw`
+    UPDATE "GenerationRun"
+    SET "acceptedAt" = "acceptedAt" - INTERVAL '1 day',
+        "startedAt" = "startedAt" - INTERVAL '1 day',
+        "finishedAt" = "finishedAt" - INTERVAL '1 day'
+  `;
 } finally {
   await client.$disconnect();
 }
@@ -44,11 +129,39 @@ try {
 const model = createSenseNovaCatalog(
   "sensenova-6.8-flash-lite",
   "international",
+  true,
+  true,
 );
 const provider = {
   id: "browser-fixture",
-  async *stream({ signal, messages }) {
+  async *stream({ signal, modelId, messages, reasoningEffort }) {
     const prompt = messages.at(-1)?.content;
+    if (
+      prompt === "Model fixture first" ||
+      prompt === "Model fixture follow-up"
+    ) {
+      yield { type: "text_delta", text: `Fixture answer from ${modelId}.` };
+      if (modelId === "sensenova-6.9-flash")
+        yield {
+          type: "usage",
+          inputTokens: 11,
+          outputTokens: 9,
+          totalTokens: 20,
+          reasoningTokens: 4,
+          cachedTokens: 3,
+        };
+      return;
+    }
+    if (prompt === "Describe the image fixture") {
+      const images = messages.at(-1)?.images;
+      if (images?.length !== 1 || images[0].mediaType !== "image/png")
+        throw new Error("Fixture expected one validated PNG");
+      // Keep the provider silent past the former Flash image inactivity limit.
+      const { setTimeout: wait } = await import("node:timers/promises");
+      await wait(31_500, undefined, { signal });
+      yield { type: "text_delta", text: "Image fixture received." };
+      return;
+    }
     if (
       messages[0]?.role !== "system" ||
       !messages[0].content.includes(
@@ -58,6 +171,47 @@ const provider = {
       throw new Error("Fixture expected the English-default assistant policy");
     if (prompt === "Fail the pilot fixture")
       throw new GenerationError("PROVIDER_UNAVAILABLE");
+    if (prompt === "Fail edited fixture")
+      throw new GenerationError("PROVIDER_UNAVAILABLE");
+    if (prompt === "Hold edited fixture") {
+      yield { type: "text_delta", text: "Partial edited answer." };
+      if (!signal.aborted)
+        await new Promise((resolve) =>
+          signal.addEventListener("abort", resolve, { once: true }),
+        );
+      return;
+    }
+    if (prompt === "Edited fork prompt") {
+      if (
+        messages.length !== 4 ||
+        messages[1]?.content !== "Historical fork prompt" ||
+        messages[2]?.content !== "Canonical historical answer" ||
+        reasoningEffort !== "low"
+      )
+        throw new Error("Unexpected fork context or reasoning effort");
+      yield { type: "text_delta", text: "Fixture fork answer." };
+      return;
+    }
+    if (prompt === "Regenerate this fixture") {
+      if (
+        messages.length !== 4 ||
+        messages[1]?.content !== "Earlier fixture question" ||
+        messages[2]?.role !== "assistant" ||
+        !messages[2]?.content.includes("Fixture Markdown.")
+      )
+        throw new Error(
+          "Fixture expected the original prompt and only previous turns",
+        );
+      if (reasoningEffort === "low")
+        throw new GenerationError("PROVIDER_UNAVAILABLE");
+      const effort = reasoningEffort ?? "missing";
+      yield { type: "text_delta", text: `Attempt with ${effort} reasoning.` };
+      if (reasoningEffort === "medium" && !signal.aborted)
+        await new Promise((resolve) =>
+          signal.addEventListener("abort", resolve, { once: true }),
+        );
+      return;
+    }
     yield { type: "text_delta", text: "First fixture segment." };
     if (prompt === "Expire the fixture session") {
       const expiryClient = new PrismaClient({

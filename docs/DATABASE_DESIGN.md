@@ -1,5 +1,23 @@
 # ELFI CHAT database design — Phase 06
 
+## Phase 08D fork provenance and read paths
+
+`20261217000200_conversation_interactions` adds an assistant-only inherited marker and nullable inherited reasoning selection. Existing messages remain ordinary messages. A fork copies only canonical completed turns, preserves the chosen answer and recorded effort, and inserts one new user message and assistant run. Copied history has no generation run or admission, original run ID, timing, or usage. Its ordered user and inherited assistant rows form adjacent pairs. The original conversation is independent and can be deleted without breaking the fork. The same transaction that checks the admission fence and owner lock verifies the source, blocks active generation and persists the fork and its first run.
+
+Search uses PostgreSQL case conversion and parameterized literal substring matching, with owner/activity and conversation/sequence indexes narrowing its scope. A bounded keyset query returns one result per conversation, and a lateral lookup returns at most one matching snippet per result. There is a 2.5-second statement timeout. Substring matching can still scan text within the owner’s history. No extension is required by this release. Measure larger owner histories before adopting a trigram index. Export checks size before loading text under a repeatable-read snapshot.
+
+## Phase 08C management migration
+
+The additive `20261217000100_conversation_management` migration adds nullable `Conversation.pinnedAt`, a pinned-first history index, and `DeletedGenerationAdmission`. Existing conversations default to unpinned. The composite owner/key primary key preserves deduplication. Owner/time and time indexes serve rolling and UTC-day admission windows.
+
+Deletion locks the principal and the owned conversation, checks for active runs, and archives the owner, idempotency key, request fingerprint, accepted time, and reported numeric usage. Phase 08E.1 also retains the model ID and reported reasoning and cached token subsets when known. The same transaction deletes the conversation, messages, and generation runs. The archived row excludes conversation and message IDs, titles, content, image bytes, and reasoning effort. It retains the original accounting and idempotency lifetime. Admissions and deletion share a principal row lock, and quota queries read both tables in a single statement so deletion cannot refund capacity. The existing ownership foreign keys and active-run constraint remain unchanged.
+
+## Phase 08B regeneration persistence
+
+The existing schema supports append-only attempts. Each `GenerationRun` has one unique assistant message, and a user message already has a one-to-many run relationship. An accepted retry reuses that user reference, creates one assistant row at the next conversation sequence, and keeps all earlier responses and run records. The transaction checks the latest target after it locks the conversation by updating its sequence allocator. Failed or competing admissions roll back the allocation. Existing composite ownership and message foreign keys, owner-key idempotency, and active-run uniqueness remain in force.
+
+Restoration reads attempts in message-sequence order. For later provider context, each preceding user turn contributes the latest completed nonempty attempt. Regeneration excludes the entire target turn from preceding context, then appends the original user text once. No schema change or migration is needed.
+
 Phase 07 adds a typed account-to-principal foreign key, digest-only AuthSession records and a GenerationCoordinator epoch through additive migrations. Existing conversations, generation runs, ownership constraints, reasoning values and the active-run index are preserved.
 
 The additive reasoning checkpoint migration `20261215000000_generation_reasoning_effort` adds an optional enum-valued `GenerationRun.reasoningEffort` with no default or backfill. Existing rows remain NULL. New capable runs record the effective requested effort in the acceptance transaction. This metadata describes the request and does not represent provider-internal activity.
@@ -42,3 +60,11 @@ Review the SQL file before applying it. `pnpm db:validate`, `pnpm db:generate`, 
 ## Later proposals, outside Phase 06
 
 Production login sessions and identity mapping belong to Phase 07. Message revisions, branching, search, deletion, and image input belong to approved later work. Durable distributed quotas, billing, retention automation, and multi-instance recovery need separate requirements and migrations. No generic JSON or attachment table was added for the newly supplied multimodal documentation.
+
+## Phase 08E private image persistence
+
+The additive image migration creates `ImageAttachment` and `MessageImage`. PostgreSQL stores normalized JPEG/PNG bytes once, with an owner, digest, dimensions, filename, size, and draft expiration. Ordered reference rows enforce the same principal on the attachment and conversation through composite foreign keys. Generation acceptance, draft removal, cleanup, and deletion serialize on the owner row. Referenced images survive forks without duplicated bytes. Deletion reclaims unreferenced finalized bytes, while the existing ledger retains only accounting. A periodic bounded owner sweep and subsequent uploads remove expired stages. The initial storage budget is 100 MiB and 256 objects per account. Large-scale deployment should measure database and backup growth before choosing an external private storage adapter.
+
+## Phase 08E.1 additive model metadata
+
+The migration adds nullable UserAccount.preferredModelId, Message.inheritedModelId, and reasoning and cached token subsets on active and archived run accounting. Archived admissions also retain the model ID when known. Existing values remain untouched. GenerationRun.modelId records both the requested and dispatched identifier, which are identical because dispatch is direct and never falls back. Copied canonical assistant turns retain known model IDs without creating runs, usage, or timing. PostgreSQL checks enforce subset bounds and restrict inherited model IDs to inherited assistant messages.

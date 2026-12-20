@@ -2,6 +2,8 @@
 
 The opt-in Phase 07 account workspace uses a PostgreSQL-backed NestJS session. Follow the [Windows startup and manual acceptance guide](docs/PHASE07_OPERATIONS.md).
 
+Phase 08 is complete and owner-accepted for the restricted loopback pilot. The authenticated workspace supports response copying and regeneration, conversation management, full-history search, edit-and-resend forks, text export, private image attachments, and mixed-model conversations. The accepted desktop and mobile interface includes keyboard-operable controls, a compact search dialog, and independent workspace scrolling. Flash-Lite is the initial default. Flash 6.9 requires explicit pilot activation, and its unreliable application multimodal behavior remains a pre-launch gate. See the [roadmap](docs/ROADMAP.md#08--advanced-chat-features) and [provider evidence](docs/SENSENOVA_EVIDENCE.md#phase-08-acceptance-boundary).
+
 ELFI CHAT is an AI conversation workspace under phased development. The normal Next.js app has a responsive chat layout, an editable multiline composer, and safe Markdown and code presentation. Public AI generation is unavailable: Send is disabled, drafts remain editable, and the normal app shows no fabricated conversation or response. The NestJS API currently provides liveness and PostgreSQL-backed readiness only.
 
 Phase 03 is approved and includes the centered empty conversation composition, separate scrollable active transcript, bottom composer, and right-aligned send action. Phase 04 adds a provider-independent backend engine and SSE writer behind an unmounted access boundary. The running production API still exposes only health endpoints.
@@ -23,6 +25,8 @@ Use Node.js 24 LTS, pnpm 12.29.0, Git, and Docker Desktop with Compose (WSL 2 on
 2. Run `pnpm install --frozen-lockfile`.
 3. Run `docker compose config --quiet`, then `docker compose up -d postgres` and `docker compose ps`. PostgreSQL 17.12 is exposed only on `127.0.0.1:55432` by default. Do not reset an existing volume casually.
 4. Review the [Phase 06 migration](apps/api/prisma/migrations/20261214072356_phase06_persistence/migration.sql), run `pnpm db:validate`, `pnpm db:generate`, and `pnpm --filter @elfi-chat/api exec prisma migrate deploy`. Check `pnpm --filter @elfi-chat/api exec prisma migrate status`, then run `pnpm dev`.
+
+For Phase 08E, see the [private image storage decision](docs/adr/0009-private-image-storage.md) and the [fixture and live verification boundaries](docs/TESTING_STRATEGY.md#phase-08e-fixtures). Use synthetic images in fixtures. A live image submission requires separate approval and consumes a normal admission.
 
 The web app is at `http://localhost:3000` and the API at `http://127.0.0.1:4000`. `GET /health/live` reports process liveness; `GET /health/ready` verifies a database query. The chat draft is ephemeral and is not saved to browser storage.
 

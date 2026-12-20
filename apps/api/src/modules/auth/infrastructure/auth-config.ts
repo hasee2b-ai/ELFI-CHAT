@@ -29,13 +29,31 @@ export function authSettings(
   };
 }
 
-export function configuredExecution(values: NodeJS.ProcessEnv) {
+export function configuredExecution(
+  values: NodeJS.ProcessEnv,
+  restrictedPilot = false,
+) {
+  const flag = values.ELFI_AUTH_PILOT_NO_DAILY_LIMIT;
+  if (flag !== undefined && flag !== "true" && flag !== "false")
+    throw new Error("ELFI_AUTH_PILOT_NO_DAILY_LIMIT must be true or false");
+  const uncapped = flag === "true";
+  if (
+    uncapped &&
+    (!restrictedPilot ||
+      values.NODE_ENV !== "development" ||
+      values.HOST !== "127.0.0.1" ||
+      values.WEB_ORIGIN !== "http://127.0.0.1:3000" ||
+      values.ELFI_AUTH_HTTP_LOOPBACK !== "true" ||
+      values.ELFI_AUTH_REGISTRATION !== "false")
+  )
+    throw new Error(
+      "The daily override requires the controlled loopback development pilot",
+    );
   const ceiling = Number(values.ELFI_AUTH_DAILY_CEILING);
   if (
     values.ELFI_AUTH_PAID_INFERENCE !== "true" ||
-    !Number.isSafeInteger(ceiling) ||
-    ceiling <= 0 ||
-    ceiling > 10_000
+    (!uncapped &&
+      (!Number.isSafeInteger(ceiling) || ceiling <= 0 || ceiling > 10_000))
   )
     return undefined;
   const key = values.SENSENOVA_API_KEY;
@@ -49,9 +67,19 @@ export function configuredExecution(values: NodeJS.ProcessEnv) {
     !isDocumentedSenseNovaModel(model)
   )
     return undefined;
+  const capabilities = createSenseNovaCatalog(
+    model,
+    region,
+    true,
+    restrictedPilot && values.ELFI_AUTH_FLASH_69 === "true",
+  );
   return {
-    dailyLimit: ceiling,
-    provider: new SenseNovaAdapter(key, model, region),
-    ...createSenseNovaCatalog(model, region),
+    dailyLimit: uncapped ? null : ceiling,
+    provider: new SenseNovaAdapter(
+      key,
+      capabilities.publicModels.map((item) => item.id),
+      region,
+    ),
+    ...capabilities,
   };
 }

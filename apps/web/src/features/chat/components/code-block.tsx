@@ -1,11 +1,11 @@
 "use client";
 
-import { useState } from "react";
 import { createLowlight } from "lowlight";
 import javascript from "highlight.js/lib/languages/javascript";
 import typescript from "highlight.js/lib/languages/typescript";
 import json from "highlight.js/lib/languages/json";
 import python from "highlight.js/lib/languages/python";
+import { useClipboardCopy } from "./use-clipboard-copy";
 
 const lowlight = createLowlight({ javascript, typescript, json, python });
 lowlight.registerAlias({
@@ -37,23 +37,12 @@ export function CodeBlock({
   code: string;
   language?: string;
 }) {
-  const [copyState, setCopyState] = useState<"idle" | "copied" | "failed">(
-    "idle",
-  );
+  const { copy, feedback: copyState } = useClipboardCopy(code);
   const safeLanguage = language?.toLowerCase();
   const tokens =
     safeLanguage && lowlight.registered(safeLanguage)
       ? lowlight.highlight(safeLanguage, code).children
       : null;
-
-  async function copy() {
-    try {
-      await navigator.clipboard.writeText(code);
-      setCopyState("copied");
-    } catch {
-      setCopyState("failed");
-    }
-  }
 
   return (
     <div className="code-block">

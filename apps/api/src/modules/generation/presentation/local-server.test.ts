@@ -61,6 +61,9 @@ async function harness() {
     async completedContext() {
       return [];
     },
+    async regenerationTarget() {
+      return null;
+    },
     async findIdempotency(_owner, key) {
       const requestHash = remembered.get(key);
       return requestHash ? { requestHash } : null;

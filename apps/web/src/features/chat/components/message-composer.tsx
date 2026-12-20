@@ -1,13 +1,17 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { ChangeEvent, KeyboardEvent } from "react";
 import type { ChatModel } from "../types";
 import type { ReasoningEffort } from "../reasoning";
+import { ImageDraftList, ImagePicker } from "./chat-images";
+import type { useImageDraft } from "./chat-images";
 import { ReasoningSelector } from "./reasoning-selector";
+import { ComposerMenu } from "./composer-menu";
 
 interface MessageComposerProps {
   value: string;
+  imageDraft?: ReturnType<typeof useImageDraft>;
   onChange: (value: string) => void;
   onSubmit: () => void;
   available: boolean;
@@ -16,6 +20,7 @@ interface MessageComposerProps {
   models?: readonly ChatModel[];
   selectedModelId?: string;
   onModelChange?: (id: string) => void;
+  modelFeedback?: string;
   reasoning?: {
     values: readonly ReasoningEffort[];
     value: ReasoningEffort;
@@ -33,6 +38,7 @@ export function canSubmit(
 
 export function MessageComposer({
   value,
+  imageDraft,
   onChange,
   onSubmit,
   available,
@@ -41,10 +47,19 @@ export function MessageComposer({
   models,
   selectedModelId,
   onModelChange,
+  modelFeedback,
   reasoning,
 }: MessageComposerProps) {
+  const dragDepth = useRef(0);
+  const [dragging, setDragging] = useState(false);
   const textarea = useRef<HTMLTextAreaElement>(null);
-  const ready = canSubmit(value, available, busy);
+  const ready = canSubmit(value, available, busy) && !imageDraft?.uploading;
+
+  const notice = !available
+    ? "AI responses aren't available yet. Your draft stays here."
+    : imageDraft?.items.length && !value.trim()
+      ? "Add a text prompt to send your images."
+      : "";
 
   useEffect(() => {
     if (textarea.current) resize(textarea.current);
@@ -73,7 +88,33 @@ export function MessageComposer({
 
   return (
     <div className="composer-wrap">
-      <div className="composer">
+      <div
+        className="composer"
+        data-image-drag={dragging && imageDraft && !busy ? "" : undefined}
+        onDragEnter={(event) => {
+          if (!event.dataTransfer.types.includes("Files")) return;
+          event.preventDefault();
+          dragDepth.current++;
+          setDragging(true);
+        }}
+        onDragLeave={() => {
+          dragDepth.current = Math.max(0, dragDepth.current - 1);
+          if (!dragDepth.current) setDragging(false);
+        }}
+        onDragOver={(event) => {
+          if (!event.dataTransfer.types.includes("Files")) return;
+          event.preventDefault();
+          event.dataTransfer.dropEffect = imageDraft && !busy ? "copy" : "none";
+        }}
+        onDrop={(event) => {
+          dragDepth.current = 0;
+          setDragging(false);
+          if (!event.dataTransfer.files.length) return;
+          event.preventDefault();
+          if (!busy) imageDraft?.add(Array.from(event.dataTransfer.files));
+        }}
+      >
+        {imageDraft && <ImageDraftList draft={imageDraft} disabled={busy} />}
         <label className="sr-only" htmlFor="chat-draft">
           Message ELFI CHAT
         </label>
@@ -84,10 +125,28 @@ export function MessageComposer({
           value={value}
           onChange={handleChange}
           onKeyDown={handleKey}
+          onPaste={(event) => {
+            if (!imageDraft || busy) return;
+            const files = Array.from(event.clipboardData.items)
+              .filter((item) => item.kind === "file")
+              .flatMap((item) => {
+                const file = item.getAsFile();
+                return file ? [file] : [];
+              });
+            if (!files.length) return;
+            if (!event.clipboardData.getData("text/plain"))
+              event.preventDefault();
+            imageDraft.add(files);
+          }}
           placeholder="Ask ELFI anything…"
-          aria-describedby="composer-notice"
+          aria-describedby={
+            notice ? "composer-keys composer-notice" : "composer-keys"
+          }
         />
         <div className="composer-actions">
+          {imageDraft && (
+            <ImagePicker add={imageDraft.add} disabled={!available || busy} />
+          )}
           {models && models.length === 1 && (
             <span
               className="composer-model"
@@ -97,24 +156,28 @@ export function MessageComposer({
               {models[0].preview ? " · Preview" : ""}
             </span>
           )}
-          {models && models.length > 1 && (
-            <label className="composer-model-select">
-              Model
-              <select
+          {models && models.length > 1 && selectedModelId && (
+            <div className="composer-model-select">
+              <ComposerMenu
+                label="Model"
+                values={models.map((model) => model.id)}
                 value={selectedModelId}
-                onChange={(event) => onModelChange?.(event.target.value)}
-              >
-                {models.map((model) => (
-                  <option key={model.id} value={model.id}>
-                    {model.name}
-                    {model.preview ? " · Preview" : ""}
-                  </option>
-                ))}
-              </select>
-            </label>
+                onChange={(id) => onModelChange?.(id)}
+                options={Object.fromEntries(
+                  models.map((model) => [
+                    model.id,
+                    {
+                      label: model.name,
+                      compactLabel: model.name.replace(/^SenseNova /, ""),
+                      description: model.description,
+                    },
+                  ]),
+                )}
+              />
+            </div>
           )}
           {reasoning && <ReasoningSelector {...reasoning} />}
-          <span className="composer-hint">
+          <span className="sr-only" id="composer-keys">
             Enter to send · Shift + Enter for a new line
           </span>
           {busy && onStop ? (
@@ -157,17 +220,16 @@ export function MessageComposer({
           )}
         </div>
       </div>
-      <p
-        className="composer-notice"
-        id="composer-notice"
-        role={available ? undefined : "status"}
-      >
-        {available
-          ? busy
-            ? "Preparing response…"
-            : "Ready to send"
-          : "AI responses aren't available yet. Your draft stays here."}
-      </p>
+      {modelFeedback && (
+        <p className="composer-notice" role="status">
+          {modelFeedback}
+        </p>
+      )}
+      {notice && (
+        <p className="composer-notice" id="composer-notice" role="status">
+          {notice}
+        </p>
+      )}
     </div>
   );
 }

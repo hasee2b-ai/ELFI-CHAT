@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { assistantBehavior } from "./assistant-behavior.js";
+import { imageLimits } from "../../conversations/application/image-policy.js";
 import {
   parseGenerationLimits,
   parseGenerationRequest,
@@ -14,6 +15,38 @@ const request = {
 };
 
 describe("generation validation", () => {
+  it("rejects aggregate image bytes and excessive image counts before dispatch", () => {
+    const image = {
+      mediaType: "image/png",
+      bytes: new Uint8Array(imageLimits.fileBytes),
+    };
+    expect(() =>
+      parseGenerationRequest(
+        {
+          ...request,
+          messages: [
+            { role: "user", content: "fixture", images: [image, image, image] },
+          ],
+        },
+        limits,
+      ),
+    ).toThrow("Conversation is too long");
+    expect(() =>
+      parseGenerationRequest(
+        {
+          ...request,
+          messages: [
+            {
+              role: "user",
+              content: "fixture",
+              images: Array(5).fill({ ...image, bytes: Uint8Array.of(1) }),
+            },
+          ],
+        },
+        limits,
+      ),
+    ).toThrow("Invalid generation request");
+  });
   it("accepts a bounded text request without altering its content", () => {
     expect(parseGenerationRequest(request, limits)).toEqual(request);
   });

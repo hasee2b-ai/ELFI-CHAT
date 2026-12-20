@@ -7,8 +7,11 @@ import { tokenDigest } from "../application/policy.js";
 import { PasswordHasher } from "./password-hasher.js";
 import { PrismaAuthRepository } from "./prisma-auth-repository.js";
 import { AuthenticatedGeneration } from "./authenticated-generation.js";
+import { GenerationError } from "../../generation/application/generation-error.js";
+import type { AIProvider } from "../../generation/application/contracts.js";
 import { createSenseNovaCatalog } from "../../generation/infrastructure/sensenova-catalog.js";
 import { PrismaConversationRepository } from "../../conversations/infrastructure/prisma-conversation-repository.js";
+import { rollingAdmissions } from "../../conversations/infrastructure/generation-admissions.js";
 
 const databaseUrl = process.env.TEST_DATABASE_URL;
 const email = "account-fixture@example.test";
@@ -126,12 +129,19 @@ describe.skipIf(!databaseUrl)("PostgreSQL authentication and executor", () => {
   it("enforces entitlement, lease exclusivity, stale fencing and durable quota", async () => {
     if (!databaseUrl) throw new Error("Fixture database missing");
     const modelId = "sensenova-6.8-flash-lite";
-    const { catalog } = createSenseNovaCatalog(modelId, "international");
+    const { catalog } = createSenseNovaCatalog(
+      modelId,
+      "international",
+      true,
+      true,
+    );
     let calls = 0;
-    const provider = {
+    const provider: AIProvider = {
       id: "fixture",
-      async *stream() {
+      async *stream(input) {
         calls++;
+        if (input.messages.at(-1)?.content === "fixture provider rejection")
+          throw new GenerationError("PROVIDER_RATE_LIMITED");
         yield { type: "text_delta", text: "fixture answer" };
       },
     };
@@ -244,6 +254,7 @@ describe.skipIf(!databaseUrl)("PostgreSQL authentication and executor", () => {
       5,
       account.principalId,
     );
+    let archivedKey: string | undefined;
     try {
       await replacement.start();
       expect(
@@ -259,9 +270,130 @@ describe.skipIf(!databaseUrl)("PostgreSQL authentication and executor", () => {
       await expect(
         replacement.generation.begin(body, account.principalId, "quota-run-1"),
       ).rejects.toMatchObject({ code: "QUOTA_EXCEEDED" });
+      const priorAnswer = await client.generationRun.findFirstOrThrow({
+        where: { ownerId: account.principalId, status: "COMPLETED" },
+        select: {
+          conversationId: true,
+          assistantMessageId: true,
+          idempotencyKey: true,
+        },
+      });
+      await expect(
+        replacement.generation.begin(
+          {
+            modelId: body.modelId,
+            conversationId: priorAnswer.conversationId,
+            regenerateAssistantId: priorAnswer.assistantMessageId,
+          },
+          account.principalId,
+          "quota-regeneration",
+        ),
+      ).rejects.toMatchObject({
+        code: "QUOTA_EXCEEDED",
+      });
+      const conversations = new PrismaConversationRepository(client);
+      expect(
+        await conversations.deleteConversation(
+          account.principalId,
+          priorAnswer.conversationId,
+        ),
+      ).toBe("deleted");
+      archivedKey = priorAnswer.idempotencyKey;
+      expect(
+        await rollingAdmissions(
+          client,
+          account.principalId,
+          new Date(Date.now() - 3_600_000),
+        ),
+      ).toHaveLength(5);
+      await expect(
+        replacement.generation.begin(
+          body,
+          account.principalId,
+          "quota-after-delete",
+        ),
+      ).rejects.toMatchObject({
+        code: "QUOTA_EXCEEDED",
+      });
       expect(calls).toBe(4);
     } finally {
       await replacement.close();
+    }
+    expect(
+      () =>
+        new AuthenticatedGeneration(
+          client,
+          databaseUrl,
+          provider,
+          catalog,
+          null,
+        ),
+    ).toThrow("requires a restricted principal");
+    const pilot = new AuthenticatedGeneration(
+      client,
+      databaseUrl,
+      provider,
+      catalog,
+      null,
+      account.principalId,
+    );
+    const flash = { ...body, modelId: "sensenova-6.9-flash" };
+    try {
+      await pilot.start();
+      expect(archivedKey).toBeDefined();
+      await expect(
+        pilot.generation.begin(body, account.principalId, archivedKey),
+      ).rejects.toMatchObject({ code: "DUPLICATE_REQUEST" });
+      for (let slot = 5; slot < 10; slot++) {
+        const selected =
+          slot === 5
+            ? { ...flash, text: "fixture provider rejection" }
+            : slot % 2
+              ? flash
+              : body;
+        const run = await pilot.generation.begin(
+          selected,
+          account.principalId,
+          `pilot-run-${slot}`,
+        );
+        if (slot === 5)
+          await expect(
+            pilot.generation.begin(
+              body,
+              account.principalId,
+              "pilot-concurrent",
+            ),
+          ).rejects.toMatchObject({ code: "CONCURRENCY_LIMIT" });
+        for await (const item of run.session.events())
+          await run.persistence.observe(item, run.session.status);
+        if (slot === 5)
+          expect(
+            await client.generationRun.findUnique({
+              where: { id: run.session.runId },
+            }),
+          ).toMatchObject({
+            status: "FAILED",
+            safeErrorCode: "PROVIDER_RATE_LIMITED",
+          });
+      }
+      for (const [index, selected] of [body, flash].entries())
+        await expect(
+          pilot.generation.begin(
+            selected,
+            account.principalId,
+            `pilot-rolling-${index}`,
+          ),
+        ).rejects.toMatchObject({ code: "QUOTA_EXCEEDED" });
+      expect(
+        await rollingAdmissions(
+          client,
+          account.principalId,
+          new Date(Date.now() - 3_600_000),
+        ),
+      ).toHaveLength(10);
+      expect(calls).toBe(9);
+    } finally {
+      await pilot.close();
     }
   });
 });

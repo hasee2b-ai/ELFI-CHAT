@@ -38,9 +38,24 @@ try {
     NODE_ENV: "test",
   };
   const upgrade = process.argv.includes("--upgrade");
-  const baseline = upgrade
-    ? await seedBaseline(testUrl.toString(), environment)
-    : undefined;
+  const modelsUpgrade = process.argv.includes("--upgrade-models");
+  const imagesUpgrade =
+    process.argv.includes("--upgrade-images") || modelsUpgrade;
+  const interactionsUpgrade =
+    process.argv.includes("--upgrade-interactions") || imagesUpgrade;
+  const managementUpgrade =
+    process.argv.includes("--upgrade-management") || interactionsUpgrade;
+  const baseline =
+    upgrade || managementUpgrade
+      ? await seedBaseline(
+          testUrl.toString(),
+          environment,
+          managementUpgrade,
+          interactionsUpgrade,
+          imagesUpgrade,
+          modelsUpgrade,
+        )
+      : undefined;
   const prisma = spawnSync(
     process.execPath,
     [
@@ -84,12 +99,30 @@ try {
 }
 if (!passed) process.exitCode = 1;
 
-async function seedBaseline(url, env) {
+async function seedBaseline(
+  url,
+  env,
+  managementUpgrade,
+  interactionsUpgrade,
+  imagesUpgrade,
+  modelsUpgrade,
+) {
   const fixture = new pg.Client({ connectionString: url });
   const migrationNames = [
     "20261214072356_phase06_persistence",
     "20261215000000_generation_reasoning_effort",
+    ...(managementUpgrade
+      ? [
+          "20261216000100_authenticated_principal",
+          "20261216000200_accounts_sessions_coordinator",
+        ]
+      : []),
   ];
+  if (interactionsUpgrade)
+    migrationNames.push("20261217000100_conversation_management");
+  if (imagesUpgrade)
+    migrationNames.push("20261217000200_conversation_interactions");
+  if (modelsUpgrade) migrationNames.push("20261218000100_image_attachments");
   await fixture.connect();
   try {
     for (const migration of migrationNames) {
@@ -156,13 +189,65 @@ async function seedBaseline(url, env) {
         "medium",
       ],
     );
-    return run;
+    if (!managementUpgrade) return { run };
+    const principal = randomUUID();
+    const account = randomUUID();
+    const session = randomUUID();
+    await fixture.query('INSERT INTO "Principal" (id,kind) VALUES ($1,$2)', [
+      principal,
+      "AUTHENTICATED_USER",
+    ]);
+    await fixture.query(
+      'INSERT INTO "UserAccount" (id,"principalId","emailNormalized","passwordHash") VALUES ($1,$2,$3,$4)',
+      [account, principal, "upgrade@example.test", "unused fixture"],
+    );
+    await fixture.query(
+      'INSERT INTO "AuthSession" (id,"userId","tokenHash","idleExpiresAt","absoluteExpiresAt") VALUES ($1,$2,$3,now()+make_interval(mins=>30),now()+make_interval(hours=>12))',
+      [session, account, randomBytes(32)],
+    );
+    if (interactionsUpgrade) {
+      await fixture.query(
+        'UPDATE "Conversation" SET "pinnedAt" = NOW() WHERE id=$1',
+        [conversation],
+      );
+      await fixture.query(
+        'INSERT INTO "DeletedGenerationAdmission" ("ownerId","idempotencyKey","requestHash","acceptedAt","totalTokens") VALUES ($1,$2,$3,now()-make_interval(days=>2),9)',
+        [principal, "upgrade-archived", "2".repeat(64)],
+      );
+    }
+    const image = modelsUpgrade ? randomUUID() : undefined;
+    if (image) {
+      await fixture.query(
+        'INSERT INTO "ImageAttachment" ("id","ownerId","mediaType","filename","width","height","size","digest","bytes") VALUES ($1,$2,$3,$4,1,1,1,$5,$6)',
+        [
+          image,
+          owner,
+          "image/png",
+          "baseline.png",
+          "a".repeat(64),
+          Buffer.of(1),
+        ],
+      );
+      await fixture.query(
+        'INSERT INTO "MessageImage" ("messageId","conversationId","ownerId","attachmentId","position") VALUES ($1,$2,$3,$4,0)',
+        [user, conversation, owner, image],
+      );
+    }
+    return {
+      image,
+      run,
+      conversation,
+      principal,
+      account,
+      session,
+      interactionsUpgrade,
+    };
   } finally {
     await fixture.end();
   }
 }
 
-async function verifyBaseline(url, runId) {
+async function verifyBaseline(url, baseline) {
   const fixture = new pg.Client({ connectionString: url });
   await fixture.connect();
   try {
@@ -173,7 +258,7 @@ async function verifyBaseline(url, runId) {
       FROM "GenerationRun" r JOIN "Principal" p ON p.id = r."ownerId"
         JOIN "Message" a ON a.id = r."assistantMessageId" WHERE r.id = $1
     `,
-      [runId],
+      [baseline.run],
     );
     const row = result.rows[0];
     if (
@@ -189,6 +274,49 @@ async function verifyBaseline(url, runId) {
     console.log(
       "Baseline conversation, message, ownership, reasoning effort and active-run index preserved.",
     );
+    if (baseline.image) {
+      const { rows } = await fixture.query(
+        'SELECT position, octet_length(a.bytes) AS size FROM "MessageImage" m JOIN "ImageAttachment" a ON a.id=m."attachmentId" WHERE a.id=$1',
+        [baseline.image],
+      );
+      if (rows.length !== 1 || rows[0].position !== 0 || rows[0].size !== 1)
+        throw new Error("Baseline image association changed");
+      console.log("Baseline image and ordered reference preserved.");
+    }
+    if (baseline.session) {
+      const { rows } = await fixture.query(
+        'SELECT c."pinnedAt", u."principalId", u."generationEnabled", octet_length(s."tokenHash") AS "tokenBytes" FROM "Conversation" c CROSS JOIN "AuthSession" s JOIN "UserAccount" u ON u.id = s."userId" WHERE c.id = $1 AND s.id = $2 AND u.id = $3',
+        [baseline.conversation, baseline.session, baseline.account],
+      );
+      if (
+        rows.length !== 1 ||
+        Boolean(rows[0].pinnedAt) !== Boolean(baseline.interactionsUpgrade) ||
+        rows[0].principalId !== baseline.principal ||
+        rows[0].generationEnabled ||
+        rows[0].tokenBytes !== 32
+      )
+        throw new Error(
+          "Phase 07 account or session changed during management upgrade",
+        );
+      console.log(
+        "Account, session, entitlement and expected pin state preserved.",
+      );
+      if (baseline.interactionsUpgrade) {
+        const {
+          rows: [preserved],
+        } = await fixture.query(
+          'SELECT (SELECT "totalTokens" FROM "DeletedGenerationAdmission" WHERE "ownerId"=$1 AND "idempotencyKey"=$2) AS usage, (SELECT count(*)::int FROM "Message" WHERE "conversationId"=$3 AND NOT "inherited" AND "inheritedReasoningEffort" IS NULL) AS messages',
+          [baseline.principal, "upgrade-archived", baseline.conversation],
+        );
+        if (preserved.usage !== 9 || preserved.messages !== 2)
+          throw new Error(
+            "Pre-interactions accounting or message history changed",
+          );
+        console.log(
+          "Archived admission and original message provenance preserved.",
+        );
+      }
+    }
   } finally {
     await fixture.end();
   }

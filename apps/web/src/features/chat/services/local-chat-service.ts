@@ -1,3 +1,4 @@
+import type { ChatImage } from "../types";
 import { ChatServiceFailure } from "../types";
 import { isReasoningEffort } from "../reasoning";
 import type { ReasoningEffort, ThinkingCapability } from "../reasoning";
@@ -22,6 +23,29 @@ export interface LocalConversationSummary {
   id: string;
   title: string;
   lastActivityAt: string;
+  pinnedAt?: string;
+}
+
+export function parseConversationSummary(
+  item: unknown,
+): LocalConversationSummary {
+  if (
+    !record(item) ||
+    typeof item.id !== "string" ||
+    !uuid.test(item.id) ||
+    typeof item.title !== "string" ||
+    typeof item.lastActivityAt !== "string" ||
+    (item.pinnedAt !== undefined &&
+      (typeof item.pinnedAt !== "string" ||
+        !Number.isFinite(Date.parse(item.pinnedAt))))
+  )
+    throw new LocalChatFailure("Conversation history is invalid.");
+  return {
+    id: item.id,
+    title: item.title,
+    lastActivityAt: item.lastActivityAt,
+    ...(typeof item.pinnedAt === "string" ? { pinnedAt: item.pinnedAt } : {}),
+  };
 }
 export interface LocalStoredMessage {
   id: string;
@@ -30,10 +54,19 @@ export interface LocalStoredMessage {
   content: string;
   status: "completed" | "streaming" | "interrupted" | "failed";
   errorCode?: string;
+  inherited?: boolean;
+  modelId?: string;
+  images?: ChatImage[];
   firstTextLatencyMs?: number;
   totalDurationMs?: number;
   reasoningEffort?: ReasoningEffort;
-  usage?: { inputTokens?: number; outputTokens?: number; totalTokens?: number };
+  usage?: {
+    inputTokens?: number;
+    outputTokens?: number;
+    totalTokens?: number;
+    reasoningTokens?: number;
+    cachedTokens?: number;
+  };
 }
 
 export async function loadLocalConversations(
@@ -51,21 +84,7 @@ export async function loadLocalConversations(
   const value: unknown = await response.json();
   if (!record(value) || !Array.isArray(value.items))
     throw new LocalChatFailure("Conversation history is invalid.");
-  const items: LocalConversationSummary[] = value.items.map((item: unknown) => {
-    if (
-      !record(item) ||
-      typeof item.id !== "string" ||
-      !uuid.test(item.id) ||
-      typeof item.title !== "string" ||
-      typeof item.lastActivityAt !== "string"
-    )
-      throw new LocalChatFailure("Conversation history is invalid.");
-    return {
-      id: item.id,
-      title: item.title,
-      lastActivityAt: item.lastActivityAt,
-    };
-  });
+  const items = value.items.map(parseConversationSummary);
   return {
     items,
     ...(typeof value.nextCursor === "string"
@@ -78,7 +97,11 @@ export async function loadLocalConversation(
   id: string,
   before?: number,
   fetcher: typeof fetch = fetch,
-): Promise<{ messages: LocalStoredMessage[]; nextBefore?: number }> {
+): Promise<{
+  messages: LocalStoredMessage[];
+  nextBefore?: number;
+  conversation?: LocalConversationSummary;
+}> {
   if (!uuid.test(id)) throw new LocalChatFailure("Conversation was not found.");
   const query = new URLSearchParams({ limit: "50" });
   if (before !== undefined) query.set("before", String(before));
@@ -92,7 +115,7 @@ export async function loadLocalConversation(
     cache: "no-store",
   });
   if (response.status === 404)
-    throw new LocalChatFailure("Conversation was not found.");
+    throw new MissingConversation("Conversation was not found.");
   if (!response.ok)
     throw new LocalChatFailure("Conversation could not be restored.");
   const value: unknown = await response.json();
@@ -117,6 +140,23 @@ export async function loadLocalConversation(
       role: item.role,
       content: item.content,
       status: item.status,
+      ...(Array.isArray(item.images)
+        ? {
+            images: (item.images as unknown[]).flatMap((image) =>
+              record(image) &&
+              typeof image.id === "string" &&
+              uuid.test(image.id) &&
+              typeof image.filename === "string"
+                ? [{ id: image.id, filename: image.filename }]
+                : [],
+            ),
+          }
+        : {}),
+      ...(item.inherited === true ? { inherited: true } : {}),
+      ...(typeof item.modelId === "string" &&
+      /^[A-Za-z0-9._-]{1,100}$/.test(item.modelId)
+        ? { modelId: item.modelId }
+        : {}),
       ...(typeof item.errorCode === "string"
         ? { errorCode: item.errorCode }
         : {}),
@@ -141,6 +181,12 @@ export async function loadLocalConversation(
               ...(typeof item.usage.totalTokens === "number"
                 ? { totalTokens: item.usage.totalTokens }
                 : {}),
+              ...(typeof item.usage.reasoningTokens === "number"
+                ? { reasoningTokens: item.usage.reasoningTokens }
+                : {}),
+              ...(typeof item.usage.cachedTokens === "number"
+                ? { cachedTokens: item.usage.cachedTokens }
+                : {}),
             },
           }
         : {}),
@@ -152,7 +198,13 @@ export async function loadLocalConversation(
     value.nextBefore > 0
       ? value.nextBefore
       : undefined;
-  return { messages, ...(nextBefore === undefined ? {} : { nextBefore }) };
+  return {
+    messages,
+    ...(nextBefore === undefined ? {} : { nextBefore }),
+    ...(value.conversation === undefined
+      ? {}
+      : { conversation: parseConversationSummary(value.conversation) }),
+  };
 }
 
 const safeStreamFailureMessages: Readonly<Record<string, string>> = {
@@ -160,6 +212,14 @@ const safeStreamFailureMessages: Readonly<Record<string, string>> = {
   PROVIDER_ACCESS_DENIED: "The selected model is unavailable to this account.",
   PROVIDER_RATE_LIMITED:
     "The AI provider is limiting requests. Try again later.",
+  PROVIDER_REQUEST_REJECTED: "The AI provider rejected this request.",
+  PROVIDER_STREAM_INVALID: "The AI provider sent an invalid response stream.",
+  OUTPUT_LIMIT_REACHED:
+    "The model reached its token limit. Any answer shown is partial.",
+  CONTENT_FILTERED: "The provider filtered the response.",
+  UNSUPPORTED_TOOL_CALL:
+    "The model requested a tool that ELFI CHAT does not run.",
+  NO_ANSWER: "The model returned no answer.",
   PROVIDER_TIMEOUT: "The AI provider took too long to respond.",
   PROVIDER_UNAVAILABLE: "The AI provider is temporarily unavailable.",
   GENERATION_FAILED: "The response could not be completed.",
@@ -175,6 +235,7 @@ export function safeStreamFailure(code: string): string {
 }
 
 export class LocalChatFailure extends ChatServiceFailure {}
+export class MissingConversation extends LocalChatFailure {}
 
 function record(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -246,6 +307,12 @@ export async function loadLocalModels(
       name: item.name,
       preview: item.preview,
       thinking: parseThinkingCapability(item.thinking),
+      ...(typeof item.description === "string"
+        ? { description: item.description }
+        : {}),
+      ...(item.preferred === true ? { preferred: true } : {}),
+      ...(item.liveVerified === false ? { liveVerified: false } : {}),
+      ...(item.imageInput === true ? { imageInput: true } : {}),
     });
   }
   return models;
@@ -281,8 +348,10 @@ export class LocalChatService implements ChatService {
   ): Promise<void> {
     if (
       !options ||
-      options.messages.at(-1)?.role !== "user" ||
-      options.messages.at(-1)?.content !== text
+      (options.regenerateAssistantId || options.editUserMessageId
+        ? !this.accountMode || !options.conversationId
+        : options.messages.at(-1)?.role !== "user" ||
+          options.messages.at(-1)?.content !== text)
     )
       throw new LocalChatFailure("A valid model and message are required.");
     const idempotencyKey = crypto.randomUUID();
@@ -298,8 +367,16 @@ export class LocalChatService implements ChatService {
         },
         body: JSON.stringify({
           modelId: options.modelId,
+          ...(options.attachmentIds?.length
+            ? { attachmentIds: options.attachmentIds }
+            : {}),
           reasoningEffort: options.reasoningEffort,
-          text,
+          ...(options.regenerateAssistantId
+            ? { regenerateAssistantId: options.regenerateAssistantId }
+            : { text }),
+          ...(options.editUserMessageId
+            ? { editUserMessageId: options.editUserMessageId }
+            : {}),
           ...(options.conversationId
             ? { conversationId: options.conversationId }
             : {}),
@@ -323,6 +400,14 @@ export class LocalChatService implements ChatService {
             ? "Your session expired. Sign in to continue."
             : "Local session expired. Refresh to unlock again.",
         );
+      if (options.regenerateAssistantId && response.status === 409)
+        throw new LocalChatFailure(
+          "This response has changed. Reopen the conversation and try again.",
+        );
+      if (options.editUserMessageId && response.status === 404)
+        throw new LocalChatFailure(
+          "The original message is no longer available.",
+        );
       if (response.status === 429) {
         const payload: unknown = await response.json().catch(() => undefined);
         const code =
@@ -335,6 +420,8 @@ export class LocalChatService implements ChatService {
               ? "Generation is busy. Try again when the current response finishes."
               : "A local response is already running. Try again when it finishes.",
           );
+        if (code === "PROVIDER_RATE_LIMITED")
+          throw new LocalChatFailure(safeStreamFailure(code));
         if (code === "QUOTA_EXCEEDED") {
           const retryAfter = response.headers.get("Retry-After");
           const scope = this.accountMode ? "Request" : "Local request";
@@ -344,11 +431,17 @@ export class LocalChatService implements ChatService {
             Number(retryAfter) <= (this.accountMode ? 86_400 : 3600)
           ) {
             const seconds = Number(retryAfter);
-            const minutes = Math.floor(seconds / 60);
+            const totalMinutes =
+              seconds >= 3600
+                ? Math.ceil(seconds / 60)
+                : Math.floor(seconds / 60);
+            const hours = Math.floor(totalMinutes / 60);
+            const minutes = totalMinutes % 60;
             const remainder = seconds % 60;
             const wait = [
-              minutes ? `${minutes} min` : "",
-              remainder ? `${remainder} sec` : "",
+              hours ? `${hours}h` : "",
+              minutes ? `${minutes}m` : "",
+              !hours && remainder ? `${remainder}s` : "",
             ]
               .filter(Boolean)
               .join(" ");
@@ -398,7 +491,7 @@ export class LocalChatService implements ChatService {
         }
         runId = event.runId;
         if (event.type === "message.delta") {
-          hasAnswerText = true;
+          hasAnswerText ||= Boolean(event.content.trim());
           onEvent({
             type: "delta",
             messageId: assistantId,
@@ -438,7 +531,7 @@ export class LocalChatService implements ChatService {
           break;
         }
       }
-    } catch {
+    } catch (error) {
       if (options.signal.aborted) {
         onEvent({
           type: "interrupted",
@@ -447,9 +540,45 @@ export class LocalChatService implements ChatService {
         });
         return;
       }
-      throw new LocalChatFailure("Response was interrupted.");
+      const recovered = await this.recoverFailure(runId);
+      if (recovered) throw new LocalChatFailure(recovered);
+      if (error instanceof LocalChatFailure) throw error;
+      throw new LocalChatFailure(
+        "The connection to the response stream was interrupted.",
+      );
     }
-    if (!terminal) throw new LocalChatFailure("Response ended unexpectedly.");
+    if (!terminal) {
+      const recovered = await this.recoverFailure(runId);
+      throw new LocalChatFailure(recovered ?? "Response ended unexpectedly.");
+    }
+  }
+
+  private async recoverFailure(
+    runId: string | undefined,
+  ): Promise<string | undefined> {
+    if (!this.accountMode || !runId || !uuid.test(runId)) return undefined;
+    try {
+      const response = await this.fetcher(
+        `${localOrigin}/local/runs/${runId}`,
+        {
+          cache: "no-store",
+          signal: AbortSignal.timeout(2_000),
+        },
+      );
+      if (!response.ok) return undefined;
+      const run: unknown = await response.json();
+      if (!record(run) || run.id !== runId) return undefined;
+      if (
+        typeof run.safeErrorCode === "string" &&
+        Object.hasOwn(safeStreamFailureMessages, run.safeErrorCode)
+      )
+        return safeStreamFailure(run.safeErrorCode);
+      if (run.status === "CANCELLED" || run.status === "INTERRUPTED")
+        return "The response stream ended before the answer was completed.";
+    } catch {
+      // Preserve the original stream diagnostic if the read-only lookup is unavailable.
+    }
+    return undefined;
   }
 }
 
@@ -470,6 +599,8 @@ type LocalEvent =
         inputTokens?: number;
         outputTokens?: number;
         totalTokens?: number;
+        reasoningTokens?: number;
+        cachedTokens?: number;
       };
     }
   | { type: "message.delta"; runId: string; sequence: number; content: string }
@@ -490,7 +621,14 @@ export function parseLocalEvent(value: unknown): LocalEvent {
     const inputTokens = value.inputTokens;
     const outputTokens = value.outputTokens;
     const totalTokens = value.totalTokens;
-    for (const count of [inputTokens, outputTokens, totalTokens]) {
+    const { reasoningTokens, cachedTokens } = value;
+    for (const count of [
+      inputTokens,
+      outputTokens,
+      totalTokens,
+      reasoningTokens,
+      cachedTokens,
+    ]) {
       if (
         count !== undefined &&
         (typeof count !== "number" || !Number.isSafeInteger(count) || count < 0)
@@ -504,6 +642,16 @@ export function parseLocalEvent(value: unknown): LocalEvent {
         ...(typeof inputTokens === "number" ? { inputTokens } : {}),
         ...(typeof outputTokens === "number" ? { outputTokens } : {}),
         ...(typeof totalTokens === "number" ? { totalTokens } : {}),
+        ...(typeof reasoningTokens === "number" &&
+        typeof outputTokens === "number" &&
+        reasoningTokens <= outputTokens
+          ? { reasoningTokens }
+          : {}),
+        ...(typeof cachedTokens === "number" &&
+        typeof inputTokens === "number" &&
+        cachedTokens <= inputTokens
+          ? { cachedTokens }
+          : {}),
       },
     };
   }

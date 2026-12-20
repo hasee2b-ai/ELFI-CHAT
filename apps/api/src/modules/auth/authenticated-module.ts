@@ -1,3 +1,4 @@
+import { PrismaImageStore } from "../conversations/infrastructure/prisma-image-store.js";
 import { randomBytes } from "node:crypto";
 import { Module } from "@nestjs/common";
 import type { DynamicModule } from "@nestjs/common";
@@ -25,7 +26,8 @@ export interface ExecutionSettings {
   provider: AIProvider;
   catalog: ModelCatalog;
   publicModel: PublicModel;
-  dailyLimit: number;
+  publicModels?: readonly PublicModel[];
+  dailyLimit: number | null;
   allowedPrincipalId?: string;
 }
 
@@ -38,6 +40,17 @@ export class AuthenticatedModule {
     blockedPasswords?: ReadonlySet<string>,
   ): Promise<DynamicModule> {
     const { secure, registration } = authSettings(environment, values);
+    if (
+      execution?.dailyLimit === null &&
+      (environment.nodeEnv !== "development" ||
+        secure ||
+        registration ||
+        !execution.allowedPrincipalId ||
+        values.ELFI_AUTH_PILOT_NO_DAILY_LIMIT !== "true")
+    )
+      throw new Error(
+        "The daily override requires a restricted loopback development account",
+      );
     const client = new PrismaClient({
       adapter: new PrismaPg({
         connectionString: environment.databaseUrl,
@@ -46,6 +59,7 @@ export class AuthenticatedModule {
       }),
     });
     const sessions = new PrismaAuthRepository(client);
+    const images = new PrismaImageStore(client);
     const executor =
       execution &&
       new AuthenticatedGeneration(
@@ -68,6 +82,9 @@ export class AuthenticatedModule {
       throw new Error("Authenticated services could not start safely.");
     }
     const cleanup = setInterval(() => {
+      void images.cleanup().catch(() => {
+        process.stderr.write("Expired attachment cleanup unavailable.\n");
+      });
       void sessions.cleanup().catch(() => {
         process.stderr.write("Authentication session cleanup unavailable.\n");
       });
@@ -82,11 +99,13 @@ export class AuthenticatedModule {
         blockedPasswords,
       ),
       client,
+      images,
       conversations: new PrismaConversationRepository(client),
       secure,
       registration,
       executor,
-      model: execution?.publicModel,
+      models:
+        execution?.publicModels ?? (execution ? [execution.publicModel] : []),
       async onApplicationShutdown() {
         clearInterval(cleanup);
         await executor?.close();

@@ -2,14 +2,23 @@
 
 import { useEffect, useRef, useState } from "react";
 import { WorkspaceShell } from "../../components/workspace-shell";
+import { WorkspaceLoading } from "../../components/workspace-loading";
 import { accountPost, announceAccountChange, parseSession } from "./client";
 import type { AccountSession } from "./client";
 
-export function AccountWorkspace({ session }: { session: AccountSession }) {
+export function AccountWorkspace({
+  session,
+  initialConversationId,
+}: {
+  session: AccountSession;
+  initialConversationId?: string;
+}) {
   const content = useRef<HTMLDivElement>(null);
   const latestSession = useRef(session);
   const closing = useRef(false);
   const logoutPending = useRef(false);
+  const retrySession = useRef<() => void>(undefined);
+  const [sessionFailed, setSessionFailed] = useState(false);
   const [logout, setLogout] = useState<"idle" | "working" | "failed">("idle");
 
   useEffect(() => {
@@ -25,6 +34,10 @@ export function AccountWorkspace({ session }: { session: AccountSession }) {
     const signedOut = () => {
       shield();
       if (!closing.current) window.location.replace("/login?expired=1");
+    };
+    const sessionUnavailable = () => {
+      shield();
+      setSessionFailed(true);
     };
     function scheduleExpiry() {
       clearTimeout(expiry);
@@ -46,16 +59,26 @@ export function AccountWorkspace({ session }: { session: AccountSession }) {
     async function verify(renew = false) {
       if (pending || closing.current) return;
       pending = true;
+      setSessionFailed(false);
       const signal = AbortSignal.timeout(4000);
       try {
         const response = renew
           ? await accountPost("/v1/auth/session/renew", {}, signal)
           : await fetch("/v1/auth/session", { cache: "no-store", signal });
         if (!live || closing.current) return;
+        if (response.status === 401) {
+          signedOut();
+          return;
+        }
         const current = response.ok
           ? parseSession(await response.json())
           : undefined;
-        if (!current || current.email !== session.email) {
+        if (!live || closing.current) return;
+        if (!current) {
+          sessionUnavailable();
+          return;
+        }
+        if (current.email !== session.email) {
           signedOut();
           return;
         }
@@ -66,7 +89,7 @@ export function AccountWorkspace({ session }: { session: AccountSession }) {
         }
         scheduleExpiry();
       } catch {
-        if (live) signedOut();
+        if (live && !closing.current) sessionUnavailable();
       } finally {
         pending = false;
       }
@@ -76,6 +99,10 @@ export function AccountWorkspace({ session }: { session: AccountSession }) {
       shield();
       if (!document.hidden) void verify();
     };
+    const onPageShow = (event: PageTransitionEvent) => {
+      if (event.persisted) recheck();
+    };
+    retrySession.current = recheck;
     const activity = () => {
       if (
         Date.now() < renewalAt ||
@@ -93,7 +120,7 @@ export function AccountWorkspace({ session }: { session: AccountSession }) {
         : new BroadcastChannel("elfi-account");
     channel?.addEventListener("message", recheck);
     document.addEventListener("visibilitychange", recheck);
-    window.addEventListener("pageshow", recheck);
+    window.addEventListener("pageshow", onPageShow);
     window.addEventListener("pagehide", shield);
     window.addEventListener("elfi-session-ended", signedOut);
     surface?.addEventListener("pointerdown", activity);
@@ -108,7 +135,8 @@ export function AccountWorkspace({ session }: { session: AccountSession }) {
       clearInterval(poll);
       channel?.close();
       document.removeEventListener("visibilitychange", recheck);
-      window.removeEventListener("pageshow", recheck);
+      retrySession.current = undefined;
+      window.removeEventListener("pageshow", onPageShow);
       window.removeEventListener("pagehide", shield);
       window.removeEventListener("elfi-session-ended", signedOut);
       surface?.removeEventListener("pointerdown", activity);
@@ -138,15 +166,32 @@ export function AccountWorkspace({ session }: { session: AccountSession }) {
   }
 
   return logout === "idle" ? (
-    <div ref={content} className="account-workspace">
-      <WorkspaceShell
-        authenticated
-        accountEmail={session.email}
-        onLogout={() => {
-          void signOut();
-        }}
-      />
-    </div>
+    <>
+      <div ref={content} className="account-workspace">
+        <WorkspaceShell
+          authenticated
+          initialConversationId={initialConversationId}
+          accountEmail={session.email}
+          onLogout={() => {
+            void signOut();
+          }}
+        />
+      </div>
+      <div className="account-session-placeholder">
+        <WorkspaceLoading
+          failure={
+            sessionFailed && (
+              <>
+                <p role="alert">Your session could not be checked.</p>
+                <button type="button" onClick={() => retrySession.current?.()}>
+                  Try again
+                </button>
+              </>
+            )
+          }
+        />
+      </div>
+    </>
   ) : (
     <main className="auth-page">
       <section className="auth-panel">

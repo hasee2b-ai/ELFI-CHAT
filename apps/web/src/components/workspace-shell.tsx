@@ -16,6 +16,7 @@ import {
 } from "../features/chat/components/conversation-actions";
 import { manageConversation } from "../features/chat/services/conversation-management";
 import type { ConversationMutation } from "../features/chat/services/conversation-management";
+import { WorkspaceHistoryPlaceholder } from "./workspace-loading";
 
 export function Brand({ compact = false }: { compact?: boolean }) {
   return (
@@ -35,10 +36,12 @@ export function Brand({ compact = false }: { compact?: boolean }) {
 
 export function WorkspaceShell({
   authenticated = false,
+  initialConversationId,
   accountEmail,
   onLogout,
 }: {
   authenticated?: boolean;
+  initialConversationId?: string;
   accountEmail?: string;
   onLogout?: () => void;
 } = {}) {
@@ -52,13 +55,14 @@ export function WorkspaceShell({
   const [resetVersion, setResetVersion] = useState(0);
   const [historyState, setHistoryState] = useState<
     "idle" | "loading" | "ready" | "error"
-  >("idle");
+  >(authenticated ? "loading" : "idle");
   const [conversations, setConversations] = useState<
     LocalConversationSummary[]
   >([]);
   const [historyCursor, setHistoryCursor] = useState<string>();
-  const [selectedConversationId, setSelectedConversationId] =
-    useState<string>();
+  const [selectedConversationId, setSelectedConversationId] = useState(
+    initialConversationId,
+  );
   const [restoredTitle, setRestoredTitle] = useState<{
     id: string;
     title: string;
@@ -76,7 +80,11 @@ export function WorkspaceShell({
     const epoch = ++historyEpoch.current;
     setHistoryState("loading");
     try {
-      const page = await loadLocalConversations(undefined, historyFetch);
+      const page = await loadLocalConversations(
+        undefined,
+        historyFetch,
+        authenticated ? AbortSignal.timeout(8_000) : undefined,
+      );
       if (epoch !== historyEpoch.current) return;
       setConversations(page.items);
       setHistoryCursor(page.nextCursor);
@@ -84,13 +92,27 @@ export function WorkspaceShell({
     } catch {
       if (epoch === historyEpoch.current) setHistoryState("error");
     }
-  }, [historyFetch]);
+  }, [authenticated, historyFetch]);
+  useEffect(() => {
+    if (!authenticated) return;
+    let active = true;
+    queueMicrotask(() => {
+      if (active) void refreshHistory();
+    });
+    return () => {
+      active = false;
+    };
+  }, [authenticated, refreshHistory]);
   async function loadMoreHistory() {
     if (!historyCursor || historyState === "loading") return;
     const epoch = ++historyEpoch.current;
     setHistoryState("loading");
     try {
-      const page = await loadLocalConversations(historyCursor, historyFetch);
+      const page = await loadLocalConversations(
+        historyCursor,
+        historyFetch,
+        authenticated ? AbortSignal.timeout(8_000) : undefined,
+      );
       if (epoch !== historyEpoch.current) return;
       setConversations((current) => {
         const known = new Set(current.map((item) => item.id));
@@ -106,8 +128,8 @@ export function WorkspaceShell({
     }
   }
   const handleLocalReady = useCallback(() => {
-    void refreshHistory();
-  }, [refreshHistory]);
+    if (!authenticated) void refreshHistory();
+  }, [authenticated, refreshHistory]);
   const handleConversationAccepted = useCallback((id: string) => {
     setSelectedConversationId(id);
     window.history.replaceState(
@@ -175,7 +197,7 @@ export function WorkspaceShell({
   }
 
   useEffect(() => {
-    if (!localEnabled) return;
+    if (!localEnabled || authenticated) return;
     let active = true;
     queueMicrotask(() => {
       const id = new URLSearchParams(window.location.search).get(
@@ -187,7 +209,7 @@ export function WorkspaceShell({
     return () => {
       active = false;
     };
-  }, [localEnabled]);
+  }, [authenticated, localEnabled]);
 
   function selectConversation(id: string) {
     if (generationBusy) return;
@@ -349,7 +371,15 @@ export function WorkspaceShell({
           {(!collapsed || navigationOpen) && (
             <>
               {historyState === "loading" && !conversations.length ? (
-                <p role="status">Loading conversations…</p>
+                <>
+                  <p
+                    className={authenticated ? "sr-only" : undefined}
+                    role="status"
+                  >
+                    Loading conversations…
+                  </p>
+                  {authenticated && <WorkspaceHistoryPlaceholder />}
+                </>
               ) : conversations.length ? (
                 <nav
                   aria-label="Saved conversations"
@@ -417,7 +447,10 @@ export function WorkspaceShell({
                   })}
                 </nav>
               ) : (
-                historyState !== "error" && <p>No conversations yet.</p>
+                (historyState === "ready" ||
+                  (!authenticated && historyState === "idle")) && (
+                  <p>No conversations yet.</p>
+                )
               )}
               {historyState === "error" && (
                 <p role="alert">
@@ -502,7 +535,15 @@ export function WorkspaceShell({
                 (restoredTitle?.id === selectedConversationId
                   ? restoredTitle?.title
                   : undefined) ??
-                "New conversation"}
+                (authenticated &&
+                (selectedConversationId || historyState === "loading") ? (
+                  <span
+                    className="workspace-title-placeholder"
+                    aria-hidden="true"
+                  />
+                ) : (
+                  "New conversation"
+                ))}
             </span>
           </div>
           <div className="auth-topbar-actions">
@@ -523,6 +564,16 @@ export function WorkspaceShell({
             resetVersion={resetVersion}
             conversationId={selectedConversationId}
             busy={generationBusy}
+            historyPending={
+              authenticated &&
+              historyState === "loading" &&
+              !conversations.length
+            }
+            retryHistory={
+              authenticated && historyState === "error" && !conversations.length
+                ? refreshHistory
+                : undefined
+            }
             onReady={handleLocalReady}
             onAccepted={handleConversationAccepted}
             onRestoredTitle={setRestoredTitle}

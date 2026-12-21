@@ -71,28 +71,32 @@ try {
   if (prisma.status !== 0) throw new Error("Isolated Prisma migration failed");
   if (baseline) await verifyBaseline(testUrl.toString(), baseline);
   const browser = process.argv.includes("--auth-browser");
+  const qaBrowser = process.argv.includes("--phase10-browser");
+  const qaDrills = process.argv.includes("--phase10-drills");
   const benchmark = process.argv.includes("--phase09-baseline");
   const readiness = process.argv.includes("--phase09-readiness");
   const verification = spawnSync(
     process.execPath,
-    browser
+    browser || qaBrowser
       ? [
           resolve(rootDirectory, "node_modules/@playwright/test/cli.js"),
           "test",
           "-c",
-          "playwright.auth.config.ts",
+          qaBrowser ? "playwright.qa.config.ts" : "playwright.auth.config.ts",
         ]
-      : benchmark
-        ? [resolve(apiDirectory, "scripts/measure-phase09.mjs")]
-        : readiness
-          ? [resolve(apiDirectory, "scripts/check-phase09-readiness.mjs")]
-          : [
-              resolve(rootDirectory, "node_modules/vitest/vitest.mjs"),
-              "run",
-              "apps/api/src/modules/conversations",
-              "apps/api/src/modules/auth",
-              "--testTimeout=15000",
-            ],
+      : qaDrills
+        ? [resolve(apiDirectory, "scripts/check-phase10-release.mjs")]
+        : benchmark
+          ? [resolve(apiDirectory, "scripts/measure-phase09.mjs")]
+          : readiness
+            ? [resolve(apiDirectory, "scripts/check-phase09-readiness.mjs")]
+            : [
+                resolve(rootDirectory, "node_modules/vitest/vitest.mjs"),
+                "run",
+                "apps/api/src/modules/conversations",
+                "apps/api/src/modules/auth",
+                "--testTimeout=15000",
+              ],
     { cwd: rootDirectory, env: environment, stdio: "inherit" },
   );
   passed = verification.status === 0;

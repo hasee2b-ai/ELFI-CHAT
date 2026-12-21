@@ -709,6 +709,7 @@ test("same-origin authentication, logout and private cache checks", async ({
   await expect(page).toHaveURL(origin + "/login");
   expect(submissions).toBe(2);
   await page.unroute("**/v1/auth/register");
+  await page.clock.resume();
   expect((await page.request.get("/v1/auth/session")).status()).toBe(401);
   await page.goto("/login?returnTo=https://example.test");
   await page.getByLabel("Email address").fill(email);

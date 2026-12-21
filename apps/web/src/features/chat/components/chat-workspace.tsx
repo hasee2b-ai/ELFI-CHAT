@@ -14,6 +14,7 @@ import type { ChatImage } from "../types";
 import { MessageComposer } from "./message-composer";
 import { MessageTranscript } from "./message-transcript";
 import { useTranscriptScroll } from "./use-transcript-scroll";
+import { WorkspaceChatPlaceholder } from "../../../components/workspace-loading";
 
 export function ChatWorkspace({
   service,
@@ -29,6 +30,8 @@ export function ChatWorkspace({
   olderLoading = false,
   onLoadOlder,
   regenerationEnabled = false,
+  loading = false,
+  loadFailure,
 }: {
   service?: ChatService;
   models?: readonly ChatModel[];
@@ -43,6 +46,8 @@ export function ChatWorkspace({
   olderLoading?: boolean;
   onLoadOlder?: () => void;
   regenerationEnabled?: boolean;
+  loading?: boolean;
+  loadFailure?: { message: string; retry: () => void };
 }) {
   const [draft, setDraft] = useState("");
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -92,6 +97,7 @@ export function ChatWorkspace({
         });
     }
   }
+  const visibleMessages = messages.length ? messages : (restoredMessages ?? []);
   const {
     viewport,
     content,
@@ -99,7 +105,9 @@ export function ChatWorkspace({
     followLatest,
     pauseFollowing,
     trackScroll,
-  } = useTranscriptScroll(messages.length > 0);
+  } = useTranscriptScroll(
+    visibleMessages.length > 0 && !loading && !loadFailure,
+  );
   const previousReset = useRef(resetVersion);
   const latestMessage = messages.at(-1);
   const busy =
@@ -119,7 +127,19 @@ export function ChatWorkspace({
 
   useEffect(() => {
     if (restoredMessages && !pending.current) {
-      setMessages([...restoredMessages]);
+      setMessages((current) => {
+        const latest = current.at(-1);
+        // A fork read can arrive before the server persists a local stop.
+        return restoredMessages.map((message) =>
+          message.status === "streaming" &&
+          latest?.role === "assistant" &&
+          latest.status !== "streaming" &&
+          latest.storedId &&
+          latest.storedId === message.storedId
+            ? latest
+            : message,
+        );
+      });
       setGeneration({ status: "idle" });
     }
   }, [restoredMessages]);
@@ -417,11 +437,32 @@ export function ChatWorkspace({
     activeAbort.current.abort();
   }
 
+  if (loading || loadFailure)
+    return (
+      <WorkspaceChatPlaceholder
+        status={
+          conversationId
+            ? "Restoring your conversation…"
+            : "Loading your workspace…"
+        }
+        failure={
+          loadFailure && (
+            <>
+              <p role="alert">{loadFailure.message}</p>
+              <button type="button" onClick={loadFailure.retry}>
+                Try again
+              </button>
+            </>
+          )
+        }
+      />
+    );
+
   return (
     <div
-      className={`chat-workspace ${messages.length ? "chat-active" : "chat-empty"}`}
+      className={`chat-workspace ${visibleMessages.length || conversationId ? "chat-active" : "chat-empty"}`}
     >
-      {messages.length ? (
+      {visibleMessages.length ? (
         <>
           <div
             className="transcript-scroll"
@@ -448,7 +489,7 @@ export function ChatWorkspace({
                 </button>
               )}
               <MessageTranscript
-                messages={messages}
+                messages={visibleMessages}
                 busy={busy}
                 imageInput={imageInput}
                 models={models}
@@ -501,6 +542,10 @@ export function ChatWorkspace({
             </button>
           </div>
         </>
+      ) : conversationId ? (
+        <div className="chat-welcome">
+          <p>No messages in this conversation yet.</p>
+        </div>
       ) : (
         <div className="chat-welcome">
           <svg className="welcome-mark" viewBox="0 0 32 32" aria-hidden="true">

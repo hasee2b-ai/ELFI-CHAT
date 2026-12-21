@@ -1,7 +1,9 @@
 import { notFound, redirect } from "next/navigation";
+import { Suspense } from "react";
 import { AccountWorkspace } from "../../features/auth/account-workspace";
-import { serverSession } from "../../features/auth/server";
+import { serverSession, serverSessionCookie } from "../../features/auth/server";
 import { appReturnPath } from "../../features/auth/client";
+import { WorkspaceLoading } from "../../components/workspace-loading";
 
 export default async function PrivateWorkspace({
   searchParams,
@@ -15,18 +17,39 @@ export default async function PrivateWorkspace({
       ? `/app?conversation=${conversation}`
       : undefined,
   );
-  const session = await serverSession();
+  const cookie = await serverSessionCookie();
+  if (!cookie) redirect(`/login?returnTo=${encodeURIComponent(target)}`);
+  return (
+    <Suspense fallback={<WorkspaceLoading />}>
+      <VerifiedWorkspace cookie={cookie} target={target} />
+    </Suspense>
+  );
+}
+
+async function VerifiedWorkspace({
+  cookie,
+  target,
+}: {
+  cookie: string;
+  target: string;
+}) {
+  const session = await serverSession(cookie);
   if (session === "unavailable")
     return (
-      <main className="auth-page">
-        <section className="auth-panel">
-          <h1>Workspace unavailable</h1>
-          <p role="alert">
-            Account access is temporarily unavailable. Refresh to try again.
-          </p>
-        </section>
-      </main>
+      <WorkspaceLoading
+        failure={
+          <>
+            <p role="alert">Account access is temporarily unavailable.</p>
+            <a href={target}>Try again</a>
+          </>
+        }
+      />
     );
   if (!session) redirect(`/login?returnTo=${encodeURIComponent(target)}`);
-  return <AccountWorkspace session={session} />;
+  return (
+    <AccountWorkspace
+      session={session}
+      initialConversationId={target.split("?conversation=")[1]}
+    />
+  );
 }

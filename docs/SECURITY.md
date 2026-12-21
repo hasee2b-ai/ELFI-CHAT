@@ -1,5 +1,7 @@
 # ELFI CHAT security baseline
 
+The [Phase 10 QA record](PHASE10_QUALITY_ASSURANCE.md) tracks verified security boundaries and remaining production gates. Backup drills use disposable synthetic data and leave no archive on disk.
+
 Search terms are sent in the protected JSON body and excluded from application request logs. Search and export use trusted session ownership, no inference entitlement and no admissions. Highlighting uses React text, and export responses use fixed attachment media types, escaped filenames, private no-store and nosniff. Edit-and-resend shares the normal inference entitlement, owner lock, active-run, quota and idempotency checks. The fork intent binds the source, target, edited prompt and resolved reasoning to the idempotency key.
 
 Conversation management is owner-scoped through the live account session and the existing same-origin mutation boundary. Ownership failures use the same response as missing records. The server rejects deletion during active generation under the same row-lock ordering used for admission. Permanent deletion retains only the previously required quota, usage and idempotency fields. No title or message content is retained in those accounting rows.

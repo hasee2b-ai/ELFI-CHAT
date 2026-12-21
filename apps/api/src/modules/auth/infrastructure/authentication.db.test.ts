@@ -198,6 +198,19 @@ describe.skipIf(!databaseUrl)("PostgreSQL authentication and executor", () => {
     await expect(auth.renew(third.token)).rejects.toMatchObject({
       status: 401,
     });
+    const absolute = await auth.login({ email, password }, "127.0.0.1");
+    await client.$executeRaw`
+      UPDATE "AuthSession" SET "createdAt"=statement_timestamp()-interval '13 hours',
+        "idleExpiresAt"=statement_timestamp()-interval '1 minute',
+        "absoluteExpiresAt"=statement_timestamp()-interval '1 minute'
+      WHERE id=${absolute.identity.id}::uuid
+    `;
+    await expect(auth.require(absolute.token)).rejects.toMatchObject({
+      status: 401,
+    });
+    await expect(auth.renew(absolute.token)).rejects.toMatchObject({
+      status: 401,
+    });
     const account = await repository.findAccount(email);
     if (!account) throw new Error("Fixture account missing");
     await Promise.all(

@@ -72,12 +72,18 @@ export interface LocalStoredMessage {
 export async function loadLocalConversations(
   cursor?: string,
   fetcher: typeof fetch = fetch,
+  signal?: AbortSignal,
 ): Promise<{ items: LocalConversationSummary[]; nextCursor?: string }> {
   const query = new URLSearchParams({ limit: "50" });
   if (cursor) query.set("cursor", cursor);
   const response = await fetcher(
     `${localOrigin}/local/conversations?${query}`,
-    { credentials: "include", headers: commonHeaders, cache: "no-store" },
+    {
+      credentials: "include",
+      headers: commonHeaders,
+      cache: "no-store",
+      signal,
+    },
   );
   if (!response.ok)
     throw new LocalChatFailure("Conversation history is unavailable.");
@@ -97,6 +103,7 @@ export async function loadLocalConversation(
   id: string,
   before?: number,
   fetcher: typeof fetch = fetch,
+  signal?: AbortSignal,
 ): Promise<{
   messages: LocalStoredMessage[];
   nextBefore?: number;
@@ -113,6 +120,7 @@ export async function loadLocalConversation(
     credentials: "include",
     headers: commonHeaders,
     cache: "no-store",
+    signal,
   });
   if (response.status === 404)
     throw new MissingConversation("Conversation was not found.");
@@ -283,11 +291,13 @@ export async function unlockLocalSession(
 
 export async function loadLocalModels(
   fetcher: typeof fetch = fetch,
+  signal?: AbortSignal,
 ): Promise<ChatModel[]> {
   const response = await fetcher(`${localOrigin}/local/models`, {
     credentials: "include",
     headers: commonHeaders,
     cache: "no-store",
+    signal,
   });
   if (!response.ok) throw new LocalChatFailure("Models are unavailable.");
   const value: unknown = await response.json();

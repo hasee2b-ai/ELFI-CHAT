@@ -60,3 +60,9 @@ jobs:
       - run: pnpm test
       - run: pnpm test:db
       - run: pnpm build
+      - name: Install Chromium for the release smoke suite
+        run: pnpm exec playwright install --with-deps chromium
+      - name: Authenticated browser and accessibility smoke suite
+        run: pnpm test:e2e:qa
+        env:
+          ELFI_QA_CHROMIUM_ONLY: "true"

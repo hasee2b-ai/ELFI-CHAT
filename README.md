@@ -1,5 +1,7 @@
 # ELFI CHAT
 
+Phase 10 verifies the local release candidate through authenticated browser, accessibility, migration, and synthetic restore and load checks. See the [QA record and manual acceptance checklist](docs/PHASE10_QUALITY_ASSURANCE.md).
+
 Phase 09 is complete and owner-accepted. It strengthens credential rate limiting, production configuration, database maintenance and executor shutdown. Read the [security and scalability audit](docs/PHASE09_SECURITY_SCALABILITY.md) before configuring ingress.
 
 The opt-in Phase 07 account workspace uses a PostgreSQL-backed NestJS session. Follow the [Windows startup and manual acceptance guide](docs/PHASE07_OPERATIONS.md).

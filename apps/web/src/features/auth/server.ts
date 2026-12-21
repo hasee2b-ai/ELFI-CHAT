@@ -8,7 +8,7 @@ function apiOrigin(): string {
   return `http://127.0.0.1:${port}`;
 }
 
-export async function serverSession() {
+export async function serverSessionCookie() {
   const cookie = (await headers()).get("cookie") ?? "";
   const name =
     process.env.ELFI_AUTH_HTTP_LOOPBACK === "true"
@@ -18,11 +18,17 @@ export async function serverSession() {
     .split(";")
     .map((part) => part.trim())
     .filter((part) => part.split("=")[0]?.trim() === name);
-  if (selected.length !== 1 || !selected[0]?.startsWith(name + "="))
-    return null;
+  return selected.length === 1 && selected[0]?.startsWith(name + "=")
+    ? selected[0]
+    : null;
+}
+
+export async function serverSession(selected?: string) {
+  const cookie = selected ?? (await serverSessionCookie());
+  if (!cookie) return null;
   try {
     const response = await fetch(apiOrigin() + "/v1/auth/session", {
-      headers: { Cookie: selected[0] },
+      headers: { Cookie: cookie },
       cache: "no-store",
       redirect: "error",
       signal: AbortSignal.timeout(2500),

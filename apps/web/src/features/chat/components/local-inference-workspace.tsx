@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { ChatWorkspace } from "./chat-workspace";
 import {
   loadLocalModels,
@@ -82,6 +82,8 @@ export function LocalInferenceWorkspace({
   resetVersion,
   conversationId,
   busy,
+  historyPending = false,
+  retryHistory,
   onReady,
   onAccepted,
   onBusyChange,
@@ -93,6 +95,8 @@ export function LocalInferenceWorkspace({
   resetVersion: number;
   conversationId?: string;
   busy: boolean;
+  historyPending?: boolean;
+  retryHistory?: () => void;
   onReady: () => void;
   onAccepted: (id: string) => void;
   onBusyChange: (busy: boolean) => void;
@@ -104,14 +108,26 @@ export function LocalInferenceWorkspace({
     "checking",
   );
   const [models, setModels] = useState<ChatModel[]>([]);
+  const [modelAttempt, setModelAttempt] = useState(0);
+  const [transcriptAttempt, setTranscriptAttempt] = useState(0);
   const [secret, setSecret] = useState("");
   const [error, setError] = useState("");
   const [restored, setRestored] = useState<ChatMessage[]>();
   const [restoreError, setRestoreError] = useState("");
   const [olderCursor, setOlderCursor] = useState<number>();
   const [olderLoading, setOlderLoading] = useState(false);
-  const loadedConversation = useRef<string | undefined>(undefined);
+  const [transcript, setTranscript] = useState<{
+    id: string;
+    resetVersion: number;
+    status: "ready" | "error";
+  }>();
   const fetcher = authenticated ? authenticatedFetch : undefined;
+  const canRestore = authenticated || state === "ready";
+  const transcriptStatus =
+    transcript?.id === conversationId &&
+    transcript?.resetVersion === resetVersion
+      ? transcript.status
+      : undefined;
 
   useEffect(() => {
     let active = true;
@@ -123,7 +139,10 @@ export function LocalInferenceWorkspace({
         return;
       }
       try {
-        const available = await loadLocalModels(fetcher);
+        const available = await loadLocalModels(
+          fetcher,
+          authenticated ? AbortSignal.timeout(8_000) : undefined,
+        );
         if (active) {
           setModels(available);
           setState(authenticated || available.length ? "ready" : "locked");
@@ -136,16 +155,16 @@ export function LocalInferenceWorkspace({
     return () => {
       active = false;
     };
-  }, [authenticated, fetcher, onReady]);
+  }, [authenticated, fetcher, modelAttempt, onReady]);
 
   useEffect(() => {
-    if (state !== "ready") return;
+    if (!canRestore) return;
     if (!conversationId) {
-      loadedConversation.current = undefined;
       let active = true;
       queueMicrotask(() => {
         if (active) {
           setRestored(undefined);
+          setTranscript(undefined);
           setOlderCursor(undefined);
         }
       });
@@ -153,25 +172,37 @@ export function LocalInferenceWorkspace({
         active = false;
       };
     }
-    if (busy || loadedConversation.current === conversationId) return;
-    loadedConversation.current = conversationId;
+    if (busy || transcriptStatus) return;
     let active = true;
-    void loadLocalConversation(conversationId, undefined, fetcher)
+    void loadLocalConversation(
+      conversationId,
+      undefined,
+      fetcher,
+      authenticated ? AbortSignal.timeout(8_000) : undefined,
+    )
       .then((result) => {
         if (!active) return;
         setRestoreError("");
         setRestored(result.messages.map(toChatMessage));
+        setTranscript({ id: conversationId, resetVersion, status: "ready" });
         setOlderCursor(result.nextBefore);
-        if (result.conversation) onRestoredTitle(result.conversation);
+        onRestoredTitle(
+          result.conversation ?? { id: conversationId, title: "Conversation" },
+        );
       })
       .catch((error: unknown) => {
         if (active) {
-          loadedConversation.current = undefined;
           setRestored(undefined);
           if (authenticated && error instanceof MissingConversation) {
             setRestoreError("");
             onMissing();
           } else {
+            setTranscript({
+              id: conversationId,
+              resetVersion,
+              status: "error",
+            });
+            onRestoredTitle({ id: conversationId, title: "Conversation" });
             setRestoreError("Conversation could not be restored.");
           }
         }
@@ -180,7 +211,7 @@ export function LocalInferenceWorkspace({
       active = false;
     };
   }, [
-    state,
+    canRestore,
     conversationId,
     busy,
     resetVersion,
@@ -188,6 +219,8 @@ export function LocalInferenceWorkspace({
     authenticated,
     onMissing,
     onRestoredTitle,
+    transcriptAttempt,
+    transcriptStatus,
   ]);
 
   async function loadEarlier() {
@@ -211,6 +244,35 @@ export function LocalInferenceWorkspace({
     }
   }
 
+  const loading =
+    authenticated &&
+    (state === "checking" ||
+      (!conversationId && historyPending) ||
+      (Boolean(conversationId) && !busy && !transcriptStatus));
+  const failure =
+    authenticated && state === "locked"
+      ? {
+          message: "Model availability could not be checked.",
+          retry: () => {
+            setState("checking");
+            setModelAttempt((attempt) => attempt + 1);
+          },
+        }
+      : authenticated && transcriptStatus === "error"
+        ? {
+            message: "Conversation could not be restored.",
+            retry: () => {
+              setTranscript(undefined);
+              setTranscriptAttempt((attempt) => attempt + 1);
+            },
+          }
+        : !conversationId && retryHistory
+          ? {
+              message: "Conversation history is unavailable.",
+              retry: retryHistory,
+            }
+          : undefined;
+
   async function unlock(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!secret) return;
@@ -233,16 +295,10 @@ export function LocalInferenceWorkspace({
 
   return (
     <div className="local-inference-workspace">
-      {state !== "ready" && (
+      {!authenticated && state !== "ready" && (
         <div className="local-access-panel">
           {state === "checking" ? (
-            <p role="status">
-              {authenticated
-                ? "Loading your workspace…"
-                : "Checking protected local access…"}
-            </p>
-          ) : authenticated ? (
-            <p role="alert">Workspace access is temporarily unavailable.</p>
+            <p role="status">Checking protected local access…</p>
           ) : (
             <form
               onSubmit={(event) => {
@@ -271,6 +327,8 @@ export function LocalInferenceWorkspace({
         </div>
       )}
       <ChatWorkspace
+        loading={loading}
+        loadFailure={failure}
         resetVersion={resetVersion}
         service={
           state === "ready" && (!authenticated || models.length)
@@ -282,10 +340,14 @@ export function LocalInferenceWorkspace({
         models={state === "ready" ? models : undefined}
         onModelPreference={authenticated ? saveAccountModel : undefined}
         regenerationEnabled={authenticated}
-        conversationId={state === "ready" ? conversationId : undefined}
-        restoredMessages={conversationId ? restored : undefined}
+        conversationId={canRestore ? conversationId : undefined}
+        restoredMessages={
+          conversationId && transcriptStatus === "ready" ? restored : undefined
+        }
         onConversationAccepted={(id, forked) => {
-          loadedConversation.current = forked ? undefined : id;
+          setTranscript(
+            forked ? undefined : { id, resetVersion, status: "ready" },
+          );
           if (forked) {
             setRestored(undefined);
             setOlderCursor(undefined);
@@ -300,7 +362,7 @@ export function LocalInferenceWorkspace({
           void loadEarlier();
         }}
       />
-      {conversationId && restoreError && (
+      {conversationId && restoreError && !loading && !failure && (
         <p className="chat-error" role="alert">
           {restoreError}
         </p>

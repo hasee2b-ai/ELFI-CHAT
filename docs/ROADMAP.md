@@ -69,7 +69,7 @@ Threat model, rate/quotas under load, observability, backups, rotation, graceful
 
 ## 10 — Testing and quality assurance
 
-Cross-browser, screen-reader, WCAG, end-to-end, failure, load, and release-gate verification. Requires separate authorization.
+Cross-browser, screen-reader, WCAG, end-to-end, failure, load, and release-gate verification. The owner accepted the locally verified release candidate and authenticated workspace refresh correction. See the [Phase 10 QA evidence](PHASE10_QUALITY_ASSURANCE.md) for the remaining deployment and manual verification gates.
 
 ## 11 — Production deployment
 

@@ -8,6 +8,9 @@ import {
   validateAuthStartup,
 } from "../infrastructure/auth-config.js";
 import { compromisedPasswordDigests } from "./compromised-passwords.js";
+import { PrismaClient } from "../../../generated/prisma/index.js";
+import { PrismaPg } from "@prisma/adapter-pg";
+import { PrismaAuthThrottle } from "../infrastructure/prisma-auth-throttle.js";
 
 describe("authentication policies", () => {
   it("requires an explicit restricted development loopback for the daily override", () => {
@@ -117,6 +120,51 @@ describe("authentication policies", () => {
       "fixture database unavailable",
     );
     expect(notify).not.toHaveBeenCalled();
+  });
+
+  it("fails closed before account lookup and Argon2id work when throttle storage is unavailable", async () => {
+    const client = new PrismaClient({
+      adapter: new PrismaPg({
+        connectionString: "postgresql://127.0.0.1:1/fixture",
+      }),
+    });
+    const transaction = vi
+      .spyOn(client, "$transaction")
+      .mockRejectedValue(new Error("fixture storage failure"));
+    const accountWork = vi.fn();
+    const passwordWork = vi.fn();
+    const auth = new Authentication(
+      {
+        register: accountWork,
+        findAccount: accountWork,
+        issue: accountWork,
+        resolve: accountWork,
+        renew: accountWork,
+        revoke: accountWork,
+      },
+      { hash: passwordWork, verify: passwordWork, needsUpgrade: passwordWork },
+      "unused fixture hash",
+      vi.fn(),
+      new PrismaAuthThrottle(client),
+    );
+    const credentials = {
+      email: "storage-fixture@example.test",
+      password: "a synthetic fixture phrase",
+    };
+    try {
+      await expect(auth.login(credentials, "127.0.0.1")).rejects.toMatchObject({
+        status: 503,
+        code: "AUTH_UNAVAILABLE",
+      });
+      await expect(
+        auth.register(credentials, "127.0.0.1"),
+      ).rejects.toMatchObject({ status: 503, code: "AUTH_UNAVAILABLE" });
+      expect(transaction).toHaveBeenCalledTimes(2);
+      expect(accountWork).not.toHaveBeenCalled();
+      expect(passwordWork).not.toHaveBeenCalled();
+    } finally {
+      await client.$disconnect();
+    }
   });
 
   it("uses Argon2id with unique salts and caps expensive concurrent work", async () => {

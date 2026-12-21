@@ -2,7 +2,7 @@ import type { NextConfig } from "next";
 
 const config: NextConfig = {
   poweredByHeader: false,
-  // Leave headroom for the API?s longest 120-second generation deadline.
+  // Leave headroom for the API's 120-second generation deadline.
   experimental: { proxyTimeout: 150_000 },
   async rewrites() {
     if (process.env.ELFI_AUTH_WEB !== "true") return [];
@@ -25,6 +25,11 @@ const config: NextConfig = {
       {
         source: "/:path*",
         headers: [
+          {
+            key: "Content-Security-Policy",
+            value:
+              "base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; img-src 'self' blob: data:",
+          },
           { key: "X-Content-Type-Options", value: "nosniff" },
           { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
           { key: "X-Frame-Options", value: "DENY" },

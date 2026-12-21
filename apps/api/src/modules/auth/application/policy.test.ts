@@ -1,14 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
 import { Authentication } from "./authentication.js";
-import {
-  AuthThrottle,
-  checkNewPassword,
-  credentials,
-  passwordInput,
-} from "./policy.js";
+import { checkNewPassword, credentials, passwordInput } from "./policy.js";
 import { readSessionCookie, sessionCookie } from "../presentation/auth-http.js";
 import { PasswordHasher } from "../infrastructure/password-hasher.js";
-import { configuredExecution } from "../infrastructure/auth-config.js";
+import {
+  configuredExecution,
+  validateAuthStartup,
+} from "../infrastructure/auth-config.js";
 import { compromisedPasswordDigests } from "./compromised-passwords.js";
 
 describe("authentication policies", () => {
@@ -107,6 +105,7 @@ describe("authentication policies", () => {
       hasher,
       "unused fixture hash",
       notify,
+      { take: vi.fn() },
     );
     await expect(auth.require("fixture token")).rejects.toThrow(
       "fixture database unavailable",
@@ -140,18 +139,32 @@ describe("authentication policies", () => {
     ).resolves.toBe(true);
   });
 
-  it("bounds throttle storage and resumes after the bucket expires", () => {
-    let time = 0;
-    const throttle = new AuthThrottle(() => time, 1);
-    throttle.take("one", 1, 1000);
-    expect(() => throttle.take("one", 1, 1000)).toThrow(
-      expect.objectContaining({ status: 429, retryAfter: 1 }),
-    );
-    expect(() => throttle.take("two", 1, 1000)).toThrow(
-      expect.objectContaining({ status: 503 }),
-    );
-    time = 1001;
-    expect(() => throttle.take("two", 1, 1000)).not.toThrow();
+  it("rejects production-only startup mistakes even when auth is disabled", () => {
+    const production = {
+      nodeEnv: "production",
+      host: "127.0.0.1",
+      port: 4000,
+      webOrigin: "https://elfi.example.test",
+      databaseUrl: "postgres://127.0.0.1/fixture",
+    } as const;
+    for (const key of [
+      "ELFI_AUTH_REGISTRATION",
+      "ELFI_AUTH_HTTP_LOOPBACK",
+      "ELFI_AUTH_PAID_INFERENCE",
+      "ELFI_AUTH_PILOT_NO_DAILY_LIMIT",
+      "ELFI_AUTH_FLASH_69",
+    ]) {
+      expect(() =>
+        validateAuthStartup(production, { [key]: "true" }, false),
+      ).toThrow();
+    }
+    expect(() => validateAuthStartup(production, {}, true)).toThrow();
+    expect(() =>
+      validateAuthStartup(production, { ELFI_AUTH_ENABLED: "typo" }, false),
+    ).toThrow();
+    expect(() =>
+      validateAuthStartup(production, { ELFI_AUTH_ENABLED: "true" }, false),
+    ).not.toThrow();
   });
 
   it("requires a canonical single cookie and emits secure production attributes", () => {

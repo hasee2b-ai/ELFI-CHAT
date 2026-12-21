@@ -218,9 +218,13 @@ export class AuthenticatedGeneration {
       if (ids.includes(entry.sessionId)) entry.run.cancel("session_invalid");
   }
 
-  async close(): Promise<void> {
+  drain(): void {
     this.ready = false;
     this.engine.shutdown();
+  }
+
+  async close(): Promise<void> {
+    this.drain();
     await this.lease.close();
   }
 }

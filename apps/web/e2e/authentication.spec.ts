@@ -2,6 +2,7 @@ import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
+import { gzipSync } from "node:zlib";
 
 const origin = "http://127.0.0.1:3003";
 const headers = {
@@ -1453,4 +1454,45 @@ test("switches models without admission, restores preferences and attributes mix
   } finally {
     await foreign.dispose();
   }
+});
+
+test("bounds authentication bodies and ignores caller-supplied forwarded addresses", async ({
+  request,
+}) => {
+  const login = "/v1/auth/login";
+  const compressed = await request.post(login, {
+    headers: { ...headers, "Content-Encoding": "gzip" },
+    data: gzipSync(
+      JSON.stringify({ email: "compressed@example.test", password }),
+    ),
+  });
+  expect(compressed.status()).toBe(415);
+  const oversized = await request.post(login, {
+    headers,
+    data: { email: "oversized@example.test", password: "x".repeat(33_000) },
+  });
+  expect(oversized.status()).toBe(413);
+
+  let limited = false;
+  for (let attempt = 1; attempt <= 31; attempt++) {
+    const result = await request.post(login, {
+      headers: { ...headers, "X-Forwarded-For": "192.0.2." + attempt },
+      data: {
+        email: "throttle-" + attempt + "@example.test",
+        password: "short",
+      },
+    });
+    if (result.status() === 429) {
+      expect(result.headers()["retry-after"]).toMatch(/^[1-9]\d*$/);
+      limited = true;
+      break;
+    }
+    expect(result.status()).toBe(401);
+  }
+  expect(limited).toBe(true);
+  const nextAddress = await request.post(login, {
+    headers: { ...headers, "X-Forwarded-For": "198.51.100.1" },
+    data: { email: "another-throttle-fixture@example.test", password: "short" },
+  });
+  expect(nextAddress.status()).toBe(429);
 });

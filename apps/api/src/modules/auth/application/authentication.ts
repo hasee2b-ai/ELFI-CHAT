@@ -1,7 +1,6 @@
 import { randomBytes } from "node:crypto";
 import {
   AuthError,
-  AuthThrottle,
   checkNewPassword,
   credentials,
   invalidCredentials,
@@ -38,6 +37,13 @@ export interface AuthRepository {
   revoke(digest: Buffer): Promise<string[]>;
 }
 
+export interface AuthThrottle {
+  take(
+    scope: "register" | "login-ip" | "login-identity",
+    identity: string,
+  ): Promise<void>;
+}
+
 interface Hasher {
   hash(password: string): Promise<string>;
   verify(encoded: string, password: string): Promise<boolean>;
@@ -45,18 +51,17 @@ interface Hasher {
 }
 
 export class Authentication {
-  private readonly throttle = new AuthThrottle();
-
   constructor(
     private readonly repository: AuthRepository,
     private readonly hasher: Hasher,
     private readonly dummyHash: string,
     private readonly revokeLocal: (ids: string[]) => void,
+    private readonly throttle: AuthThrottle,
     private readonly blocklist?: ReadonlySet<string>,
   ) {}
 
   async register(body: unknown, ip: string): Promise<void> {
-    this.throttle.take("register:" + ip, 5, 60 * 60_000);
+    await this.throttle.take("register", ip);
     const { email, password: raw } = credentials(body);
     const password = passwordInput(raw);
     checkNewPassword(password, email, this.blocklist);
@@ -64,13 +69,9 @@ export class Authentication {
   }
 
   async login(body: unknown, ip: string, previous?: string) {
-    this.throttle.take("login-ip:" + ip, 30, 15 * 60_000);
+    await this.throttle.take("login-ip", ip);
     const { email, password: raw } = credentials(body);
-    this.throttle.take(
-      "login-identity:" + tokenDigest(email).toString("hex"),
-      10,
-      15 * 60_000,
-    );
+    await this.throttle.take("login-identity", email);
     let password: string;
     try {
       password = passwordInput(raw);

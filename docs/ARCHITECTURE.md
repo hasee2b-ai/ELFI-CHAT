@@ -1,5 +1,7 @@
 # ELFI CHAT architecture
 
+Phase 09 places credential throttling behind the existing authentication boundary, with PostgreSQL as the shared counter authority. The authenticated data pool, bounded health pool, and dedicated executor connection have separate roles. Generation remains a single active executor per authenticated realm. See [the Phase 09 audit](PHASE09_SECURITY_SCALABILITY.md) and [ADR 0010](adr/0010-durable-auth-throttle.md).
+
 Phase 08 retains one provider-independent generation engine and one server-owned capability catalog. Authenticated conversation operations, model preferences, and image access derive ownership from the existing account session. Provider request encoding stays inside the adapter. The protected-local development composition retains its separate principal, session, and execution realm.
 
 Conversation search, export and edit-and-resend stay within the authenticated account and conversation boundaries. Search evaluates persisted title and message matches in PostgreSQL. Export serializes an owner-scoped consistent snapshot. Editing uses the existing generation engine, reasoning selection, assistant policy, persistence and SSE contract. An accepted edit creates a separate conversation and copies only earlier canonical turns. The transcript labels these inherited answers after restoration.

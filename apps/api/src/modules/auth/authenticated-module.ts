@@ -16,6 +16,7 @@ import { authSettings } from "./infrastructure/auth-config.js";
 import { AuthenticatedGeneration } from "./infrastructure/authenticated-generation.js";
 import { PasswordHasher } from "./infrastructure/password-hasher.js";
 import { PrismaAuthRepository } from "./infrastructure/prisma-auth-repository.js";
+import { PrismaAuthThrottle } from "./infrastructure/prisma-auth-throttle.js";
 import {
   AuthenticatedController,
   authenticatedServices,
@@ -56,9 +57,11 @@ export class AuthenticatedModule {
         connectionString: environment.databaseUrl,
         max: 5,
         connectionTimeoutMillis: 2_000,
+        statement_timeout: 10_000,
       }),
     });
     const sessions = new PrismaAuthRepository(client);
+    const throttle = new PrismaAuthThrottle(client);
     const images = new PrismaImageStore(client);
     const executor =
       execution &&
@@ -81,12 +84,25 @@ export class AuthenticatedModule {
       await client.$disconnect();
       throw new Error("Authenticated services could not start safely.");
     }
+    let runningCleanup: Promise<void> | undefined;
     const cleanup = setInterval(() => {
-      void images.cleanup().catch(() => {
-        process.stderr.write("Expired attachment cleanup unavailable.\n");
-      });
-      void sessions.cleanup().catch(() => {
-        process.stderr.write("Authentication session cleanup unavailable.\n");
+      if (runningCleanup) return;
+      runningCleanup = Promise.allSettled([
+        images.cleanup(),
+        sessions.cleanup(),
+        throttle.cleanup(),
+      ]).then(([attachments, sessions, throttles]) => {
+        process.stdout.write(
+          JSON.stringify({
+            event: "auth_maintenance",
+            attachments:
+              attachments.status === "fulfilled" ? attachments.value : null,
+            sessions: sessions.status === "fulfilled" ? sessions.value : null,
+            throttleBuckets:
+              throttles.status === "fulfilled" ? throttles.value : null,
+          }) + "\n",
+        );
+        runningCleanup = undefined;
       });
     }, 60_000);
     cleanup.unref();
@@ -96,6 +112,7 @@ export class AuthenticatedModule {
         hasher,
         dummyHash,
         (ids) => executor?.revokeSessions(ids),
+        throttle,
         blockedPasswords,
       ),
       client,
@@ -106,8 +123,12 @@ export class AuthenticatedModule {
       executor,
       models:
         execution?.publicModels ?? (execution ? [execution.publicModel] : []),
-      async onApplicationShutdown() {
+      beforeApplicationShutdown() {
         clearInterval(cleanup);
+        executor?.drain();
+      },
+      async onApplicationShutdown() {
+        await runningCleanup;
         await executor?.close();
         await client.$disconnect();
       },

@@ -80,6 +80,16 @@ model AuthSession {
   @@index([revokedAt, id])
 }
 
+model AuthThrottleBucket {
+  key       Bytes    @id
+  shard     Int      @db.SmallInt
+  attempts  Int      @db.SmallInt
+  expiresAt DateTime @db.Timestamptz(3)
+
+  @@index([shard])
+  @@index([expiresAt])
+}
+
 model GenerationCoordinator {
   realm     String   @id @db.VarChar(40)
   epoch     String   @db.Uuid

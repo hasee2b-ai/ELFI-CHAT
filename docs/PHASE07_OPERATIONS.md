@@ -42,7 +42,7 @@ An opaque token exists only in the HttpOnly cookie. The production cookie is Sec
 
 Authenticated inference requires a separately authorized pilot. A restricted operator must verify the account out of band, identify the immutable account ID, and update only that account's `generationEnabled` to true in PostgreSQL. Use a parameterized, audited operator transaction and verify exactly one changed row. The provider process then also requires approved regional credentials, model, explicit `ELFI_AUTH_PAID_INFERENCE=true` and a positive, owner-approved `ELFI_AUTH_DAILY_CEILING`. No administrative entitlement endpoint is exposed. Keep the switch false during ordinary manual acceptance.
 
-The single authenticated executor uses a dedicated lock and durable epoch. Rolling per-owner and UTC-day global admissions use durable runs. Provider cancellation and billing remain upstream concerns. Authentication login and registration throttles reset on process restart. There is no email recovery, email verification or MFA in this phase. Validate a real TLS ingress, cookie handling, streaming disconnect propagation and forwarded-request policy before any public deployment.
+The single authenticated executor uses a dedicated lock and durable epoch. Rolling per-owner and UTC-day global admissions use durable runs. Provider cancellation and billing remain upstream concerns. Authentication login and registration throttles persist across restarts. There is no email recovery, email verification or MFA in this phase. Validate a real TLS ingress, cookie handling, streaming disconnect propagation and forwarded-request policy before any public deployment.
 
 ## Gate C owner pilot
 
@@ -67,7 +67,7 @@ Run the repository quality gates, `pnpm test:e2e:auth`, and the isolated upgrade
 
 The owner manually accepted registration, login, the registration loading and redirection flow, the account dropdown, restored sessions, sign-out, and live authenticated chat through the approved pilot. Automated generation uses fixtures. No live provider request was made for this checkpoint.
 
-The ordinary authenticated startup keeps registration and paid inference off. The explicit loopback pilot retains the approved account restriction and admission policy. Production HTTPS ingress and Secure cookie transport still need verification. Email is an unverified identifier. Email ownership and account recovery need a reviewed verification and delivery workflow before public enrollment. Throttles are process-local, reset on restart, and currently use the socket peer. A local proxy therefore shares the IP bucket. Cancelling locally does not guarantee upstream cancellation or billing behavior. Physical mobile keyboard and manual screen-reader review remain outstanding.
+The ordinary authenticated startup keeps registration and paid inference off. The explicit loopback pilot retains the approved account restriction and admission policy. Production HTTPS ingress and Secure cookie transport still need verification. Email is an unverified identifier. Email ownership and account recovery need a reviewed verification and delivery workflow before public enrollment. Throttles are durable and use the socket peer. A local proxy shares the address bucket. Forwarded headers are ignored. Cancelling locally does not guarantee upstream cancellation or billing behavior. Physical mobile keyboard and manual screen-reader review remain outstanding.
 
 ## Phase 08E.1 Flash rollout
 

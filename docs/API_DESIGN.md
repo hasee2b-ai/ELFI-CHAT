@@ -1,5 +1,7 @@
 # ELFI CHAT API design
 
+Phase 09 login and registration return AUTH_THROTTLED with HTTP 429 and a seconds-valued Retry-After when an attempt window is exhausted. PostgreSQL contention, full bucket shards, and unavailable throttle storage return AUTH_UNAVAILABLE with HTTP 503. The peer identity comes from the socket. Compressed JSON and form requests return 415. Image delivery returns IMAGE_READ_LIMIT with HTTP 429 during process-local read saturation.
+
 ## Phase 08D conversation interactions
 
 - `POST /v1/conversations/search` accepts `{q,cursor?}`. Authenticated owner-scoped search is read-only. Transport uses a JSON body to keep query text out of URLs and access logs. Terms are trimmed and bounded to 120 Unicode code points. Up to 20 conversations and one bounded text snippet each are returned per page. The cursor follows descending activity time and ID.

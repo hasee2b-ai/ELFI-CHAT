@@ -6,7 +6,7 @@ Conversation management is owner-scoped through the live account session and the
 
 Authenticated regeneration uses the existing exact-origin, session, entitlement, and executor boundaries. Clients can provide an owned conversation and target assistant identifier, model, and reasoning setting. The server loads the associated original text and checks the target again in the acceptance transaction, under the current executor fence and conversation lock. Stale, duplicate, and quota-rejected requests do not dispatch to the provider. Each accepted attempt counts toward the existing rolling and daily ceilings and receives its own run record.
 
-The opt-in account API requires exact Origin, a custom header and JSON for mutations. Protected responses are no-store. Durable session revocation, bounded password work and server-owned entitlement are enforced in NestJS. Authentication throttles are process-local. Production HTTPS ingress must be verified before public access.
+The opt-in account API requires exact Origin, a custom header and a validated media type for mutations. Protected responses are no-store. Durable session revocation, bounded password work and server-owned entitlement are enforced in NestJS. Login and registration throttles persist in PostgreSQL. The separate protected-local access boundary retains its process-local controls. See the [Phase 09 threat model and production acceptance gates](PHASE09_SECURITY_SCALABILITY.md).
 
 ## Phase 06 durable private data boundary
 

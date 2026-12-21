@@ -7,6 +7,7 @@ export class PrincipalLease {
   private healthy = false;
   private backendProcessId?: number;
   private heartbeat?: ReturnType<typeof setInterval>;
+  private closing?: Promise<void>;
   private readonly key: [number, number];
 
   constructor(
@@ -18,6 +19,7 @@ export class PrincipalLease {
     this.client = new Client({
       connectionString: databaseUrl,
       connectionTimeoutMillis: 2_000,
+      query_timeout: 2_000,
     });
     const bytes = createHash("sha256")
       .update(`${namespace}:${ownerId}`)
@@ -42,13 +44,20 @@ export class PrincipalLease {
     );
     this.healthy = result.rows[0]?.acquired === true;
     this.backendProcessId = result.rows[0]?.pid;
-    if (this.healthy) {
-      this.heartbeat = setInterval(() => {
-        void this.client.query("SELECT 1").catch(() => this.lose());
-      }, 2_000);
-      this.heartbeat.unref?.();
-    }
+    if (this.healthy) this.scheduleHeartbeat();
     return this.healthy;
+  }
+
+  private scheduleHeartbeat(): void {
+    this.heartbeat = setTimeout(() => {
+      void this.client.query("SELECT 1").then(
+        () => {
+          if (this.healthy) this.scheduleHeartbeat();
+        },
+        () => this.lose(),
+      );
+    }, 2_000);
+    this.heartbeat.unref();
   }
 
   private lose(): void {
@@ -56,16 +65,13 @@ export class PrincipalLease {
     this.healthy = false;
     if (this.heartbeat) clearInterval(this.heartbeat);
     this.onLost();
+    void this.close();
   }
 
-  async close(): Promise<void> {
-    const held = this.healthy;
+  close(): Promise<void> {
     this.healthy = false;
     if (this.heartbeat) clearInterval(this.heartbeat);
-    if (held)
-      await this.client
-        .query("SELECT pg_advisory_unlock($1, $2)", this.key)
-        .catch(() => undefined);
-    await this.client.end().catch(() => undefined);
+    this.closing ??= this.client.end().catch(() => undefined);
+    return this.closing;
   }
 }

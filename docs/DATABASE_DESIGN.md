@@ -1,5 +1,7 @@
 # ELFI CHAT database design — Phase 06
 
+Phase 09 creates AuthThrottleBucket and two indexes on the new table. Existing records and constraints are preserved. A pass removes at most 200 expired buckets. Shard-scoped serialization protects allocation. Session validity uses the database clock. Attachment maintenance selects from the 256 oldest expired candidates and processes up to 16 owners per pass with the existing owner lock and reference check.
+
 ## Phase 08D fork provenance and read paths
 
 `20261217000200_conversation_interactions` adds an assistant-only inherited marker and nullable inherited reasoning selection. Existing messages remain ordinary messages. A fork copies only canonical completed turns, preserves the chosen answer and recorded effort, and inserts one new user message and assistant run. Copied history has no generation run or admission, original run ID, timing, or usage. Its ordered user and inherited assistant rows form adjacent pairs. The original conversation is independent and can be deleted without breaking the fork. The same transaction that checks the admission fence and owner lock verifies the source, blocks active generation and persists the fork and its first run.

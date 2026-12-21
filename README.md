@@ -1,5 +1,7 @@
 # ELFI CHAT
 
+Phase 09 is complete and owner-accepted. It strengthens credential rate limiting, production configuration, database maintenance and executor shutdown. Read the [security and scalability audit](docs/PHASE09_SECURITY_SCALABILITY.md) before configuring ingress.
+
 The opt-in Phase 07 account workspace uses a PostgreSQL-backed NestJS session. Follow the [Windows startup and manual acceptance guide](docs/PHASE07_OPERATIONS.md).
 
 Phase 08 is complete and owner-accepted for the restricted loopback pilot. The authenticated workspace supports response copying and regeneration, conversation management, full-history search, edit-and-resend forks, text export, private image attachments, and mixed-model conversations. The accepted desktop and mobile interface includes keyboard-operable controls, a compact search dialog, and independent workspace scrolling. Flash-Lite is the initial default. Flash 6.9 requires explicit pilot activation, and its unreliable application multimodal behavior remains a pre-launch gate. See the [roadmap](docs/ROADMAP.md#08--advanced-chat-features) and [provider evidence](docs/SENSENOVA_EVIDENCE.md#phase-08-acceptance-boundary).

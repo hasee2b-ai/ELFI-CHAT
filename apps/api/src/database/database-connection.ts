@@ -6,9 +6,17 @@ import { parseEnvironment } from "../config/environment.js";
 export class DatabaseConnection implements OnApplicationShutdown {
   private readonly pool = new Pool({
     connectionString: parseEnvironment(process.env).databaseUrl,
-    max: 5,
+    max: 1,
     connectionTimeoutMillis: 2000,
+    query_timeout: 2000,
+    statement_timeout: 1500,
   });
+
+  constructor() {
+    this.pool.on("error", () => {
+      process.stderr.write('{"event":"readiness_database_connection_lost"}\n');
+    });
+  }
 
   async isReady(): Promise<boolean> {
     try {

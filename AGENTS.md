@@ -1,5 +1,7 @@
 # ELFI CHAT engineering instructions
 
+Phase 09 account credential throttles use PostgreSQL across restarts and instances. Leave forwarded client address headers untrusted until a reviewed ingress exists. Keep production registration and paid inference disabled. Run performance checks on disposable synthetic databases.
+
 Phase 07 account routes are opt-in. NestJS is the session authority. Derive private request ownership from a live account session. Keep the protected-local cookie, development principal, execution lock, and recovery partition separate. Use disposable PostgreSQL and deterministic providers for authentication tests.
 
 Product name: ELFI CHAT. Technical identifier: `elfi-chat`; packages use `@elfi-chat`. Phase 07 Gate B implementation is authorized. Every live provider request requires separate approval. The repository is a pnpm workspace with `apps/web` and `apps/api`; PostgreSQL is configured in `compose.yaml`. Do not commit or push without authorization.

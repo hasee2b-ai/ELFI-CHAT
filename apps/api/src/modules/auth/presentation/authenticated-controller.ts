@@ -47,6 +47,7 @@ export interface AuthenticatedServices {
   executor?: AuthenticatedGeneration;
   models: readonly PublicModel[];
   onApplicationShutdown(): Promise<void>;
+  beforeApplicationShutdown(): void;
 }
 
 @Controller("v1")
@@ -59,6 +60,7 @@ export class AuthenticatedController {
   private uploadsInFlight = 0;
   private uploadWindow = 0;
   private uploadAttempts = 0;
+  private downloadsInFlight = 0;
 
   @Post("attachments")
   async uploadImage(@Req() request: Request) {
@@ -145,11 +147,44 @@ export class AuthenticatedController {
   ) {
     const { principalId } = await this.identity(request);
     if (!uuid.test(id)) throw notFound();
-    const image = await this.services.images.read(principalId, id);
-    if (!image) throw notFound();
-    response.setHeader("Cache-Control", "private, no-store");
-    response.setHeader("X-Content-Type-Options", "nosniff");
-    response.type(image.mediaType).send(Buffer.from(image.bytes));
+    if (this.downloadsInFlight >= 8)
+      throw new AuthError(
+        429,
+        "IMAGE_READ_LIMIT",
+        "Image delivery is busy. Try again shortly.",
+        1,
+      );
+    this.downloadsInFlight++;
+    let streaming = false;
+    const release = () => {
+      this.downloadsInFlight--;
+    };
+    try {
+      const image = await this.services.images.read(principalId, id);
+      if (!image) throw notFound();
+      if (response.destroyed) return;
+      response.setHeader("Cache-Control", "private, no-store");
+      response.setHeader("X-Content-Type-Options", "nosniff");
+      response.once("close", release);
+      streaming = true;
+      response
+        .type(image.mediaType)
+        .send(
+          Buffer.from(
+            image.bytes.buffer,
+            image.bytes.byteOffset,
+            image.bytes.byteLength,
+          ),
+        );
+    } catch (error) {
+      if (streaming && !response.destroyed) {
+        response.removeListener("close", release);
+        streaming = false;
+      }
+      throw error;
+    } finally {
+      if (!streaming) release();
+    }
   }
 
   @Post("attachments/:id/remove")

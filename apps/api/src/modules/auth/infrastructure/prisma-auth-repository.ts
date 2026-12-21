@@ -57,7 +57,11 @@ export class PrismaAuthRepository implements AuthRepository {
         account.passwordHash !== input.account.passwordHash
       )
         return null;
-      const now = new Date();
+      const [clock] = await tx.$queryRaw<{ now: Date }[]>`
+        SELECT statement_timestamp()::timestamptz(3) AS now
+      `;
+      if (!clock) throw new Error("Session clock unavailable");
+      const now = clock.now;
       const revokedIds: string[] = [];
       if (input.previous) {
         const previous = await tx.authSession.findUnique({
@@ -108,38 +112,16 @@ export class PrismaAuthRepository implements AuthRepository {
   }
 
   async resolve(digest: Buffer): Promise<SessionIdentity | null> {
-    const now = new Date();
-    const session = await this.client.authSession.findFirst({
-      where: {
-        tokenHash: new Uint8Array(digest),
-        revokedAt: null,
-        idleExpiresAt: { gt: now },
-        absoluteExpiresAt: { gt: now },
-        user: { disabledAt: null, principalKind: "AUTHENTICATED_USER" },
-      },
-      select: {
-        id: true,
-        idleExpiresAt: true,
-        absoluteExpiresAt: true,
-        user: {
-          select: {
-            principalId: true,
-            emailNormalized: true,
-            generationEnabled: true,
-          },
-        },
-      },
-    });
-    return (
-      session && {
-        id: session.id,
-        principalId: session.user.principalId,
-        email: session.user.emailNormalized,
-        generationEnabled: session.user.generationEnabled,
-        idleExpiresAt: session.idleExpiresAt,
-        absoluteExpiresAt: session.absoluteExpiresAt,
-      }
-    );
+    const [session] = await this.client.$queryRaw<SessionIdentity[]>`
+      SELECT s.id, s."idleExpiresAt", s."absoluteExpiresAt",
+        u."principalId", u."emailNormalized" AS email, u."generationEnabled"
+      FROM "AuthSession" s JOIN "UserAccount" u ON u.id = s."userId"
+      WHERE s."tokenHash" = ${new Uint8Array(digest)} AND s."revokedAt" IS NULL
+        AND s."idleExpiresAt" > statement_timestamp()
+        AND s."absoluteExpiresAt" > statement_timestamp()
+        AND u."disabledAt" IS NULL AND u."principalKind" = 'AUTHENTICATED_USER'
+    `;
+    return session ?? null;
   }
 
   async renew(digest: Buffer): Promise<SessionIdentity | null> {
@@ -156,16 +138,15 @@ export class PrismaAuthRepository implements AuthRepository {
   }
 
   async revoke(digest: Buffer): Promise<string[]> {
-    const rows = await this.client.authSession.updateManyAndReturn({
-      where: { tokenHash: new Uint8Array(digest), revokedAt: null },
-      data: { revokedAt: new Date() },
-      select: { id: true },
-    });
+    const rows = await this.client.$queryRaw<{ id: string }[]>`
+      UPDATE "AuthSession" SET "revokedAt" = statement_timestamp()
+      WHERE "tokenHash" = ${new Uint8Array(digest)} AND "revokedAt" IS NULL RETURNING id
+    `;
     return rows.map((row) => row.id);
   }
 
-  async cleanup(): Promise<void> {
-    await this.client.$executeRaw`
+  cleanup(): Promise<number> {
+    return this.client.$executeRaw`
       DELETE FROM "AuthSession" WHERE "id" IN (
         SELECT "id" FROM "AuthSession"
         WHERE "idleExpiresAt" <= statement_timestamp() OR "revokedAt" <= statement_timestamp() - interval '1 day'

@@ -5,6 +5,35 @@ import {
 } from "../../generation/infrastructure/sensenova-catalog.js";
 import { SenseNovaAdapter } from "../../generation/infrastructure/sensenova-adapter.js";
 
+export function validateAuthStartup(
+  environment: Environment,
+  values: NodeJS.ProcessEnv,
+  injectedExecution: boolean,
+): void {
+  for (const key of [
+    "ELFI_AUTH_ENABLED",
+    "ELFI_AUTH_REGISTRATION",
+    "ELFI_AUTH_HTTP_LOOPBACK",
+    "ELFI_AUTH_PAID_INFERENCE",
+    "ELFI_AUTH_PILOT_NO_DAILY_LIMIT",
+    "ELFI_AUTH_FLASH_69",
+  ]) {
+    const flag = values[key];
+    if (flag !== undefined && flag !== "true" && flag !== "false")
+      throw new Error(key + " must be true or false");
+  }
+  if (
+    environment.nodeEnv === "production" &&
+    (injectedExecution ||
+      values.ELFI_AUTH_REGISTRATION === "true" ||
+      values.ELFI_AUTH_HTTP_LOOPBACK === "true" ||
+      values.ELFI_AUTH_PAID_INFERENCE === "true" ||
+      values.ELFI_AUTH_PILOT_NO_DAILY_LIMIT === "true" ||
+      values.ELFI_AUTH_FLASH_69 === "true")
+  )
+    throw new Error("Production registration and inference are disabled");
+}
+
 export function authSettings(
   environment: Environment,
   values: NodeJS.ProcessEnv,

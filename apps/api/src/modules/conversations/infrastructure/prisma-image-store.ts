@@ -14,7 +14,7 @@ export async function reclaimImages(
   db: Prisma.TransactionClient,
   ownerId: string,
 ) {
-  await db.imageAttachment.deleteMany({
+  return db.imageAttachment.deleteMany({
     where: {
       ownerId,
       references: { none: {} },
@@ -125,14 +125,20 @@ export class PrismaImageStore {
 
   async cleanup() {
     const owners = await this.client.$queryRaw<{ ownerId: string }[]>`
-      SELECT DISTINCT "ownerId" FROM "ImageAttachment"
-      WHERE "expiresAt" <= CURRENT_TIMESTAMP
-      ORDER BY "ownerId" LIMIT 16
+      SELECT DISTINCT "ownerId" FROM (
+        SELECT "ownerId" FROM "ImageAttachment"
+        WHERE "expiresAt" <= statement_timestamp()
+        ORDER BY "expiresAt" LIMIT 256
+      ) AS candidates ORDER BY "ownerId" LIMIT 16
     `;
-    for (const { ownerId } of owners)
-      await this.client.$transaction(async (db) => {
+    let removed = 0;
+    for (const { ownerId } of owners) {
+      const result = await this.client.$transaction(async (db) => {
         await lockAttachmentOwner(db, ownerId);
-        await reclaimImages(db, ownerId);
+        return reclaimImages(db, ownerId);
       });
+      removed += result.count;
+    }
+    return removed;
   }
 }

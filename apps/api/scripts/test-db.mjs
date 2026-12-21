@@ -38,7 +38,9 @@ try {
     NODE_ENV: "test",
   };
   const upgrade = process.argv.includes("--upgrade");
-  const modelsUpgrade = process.argv.includes("--upgrade-models");
+  const phase08Upgrade = process.argv.includes("--upgrade-phase08");
+  const modelsUpgrade =
+    process.argv.includes("--upgrade-models") || phase08Upgrade;
   const imagesUpgrade =
     process.argv.includes("--upgrade-images") || modelsUpgrade;
   const interactionsUpgrade =
@@ -54,6 +56,7 @@ try {
           interactionsUpgrade,
           imagesUpgrade,
           modelsUpgrade,
+          phase08Upgrade,
         )
       : undefined;
   const prisma = spawnSync(
@@ -68,6 +71,8 @@ try {
   if (prisma.status !== 0) throw new Error("Isolated Prisma migration failed");
   if (baseline) await verifyBaseline(testUrl.toString(), baseline);
   const browser = process.argv.includes("--auth-browser");
+  const benchmark = process.argv.includes("--phase09-baseline");
+  const readiness = process.argv.includes("--phase09-readiness");
   const verification = spawnSync(
     process.execPath,
     browser
@@ -77,13 +82,17 @@ try {
           "-c",
           "playwright.auth.config.ts",
         ]
-      : [
-          resolve(rootDirectory, "node_modules/vitest/vitest.mjs"),
-          "run",
-          "apps/api/src/modules/conversations",
-          "apps/api/src/modules/auth",
-          "--testTimeout=15000",
-        ],
+      : benchmark
+        ? [resolve(apiDirectory, "scripts/measure-phase09.mjs")]
+        : readiness
+          ? [resolve(apiDirectory, "scripts/check-phase09-readiness.mjs")]
+          : [
+              resolve(rootDirectory, "node_modules/vitest/vitest.mjs"),
+              "run",
+              "apps/api/src/modules/conversations",
+              "apps/api/src/modules/auth",
+              "--testTimeout=15000",
+            ],
     { cwd: rootDirectory, env: environment, stdio: "inherit" },
   );
   passed = verification.status === 0;
@@ -106,6 +115,7 @@ async function seedBaseline(
   interactionsUpgrade,
   imagesUpgrade,
   modelsUpgrade,
+  phase08Upgrade,
 ) {
   const fixture = new pg.Client({ connectionString: url });
   const migrationNames = [
@@ -123,6 +133,8 @@ async function seedBaseline(
   if (imagesUpgrade)
     migrationNames.push("20261217000200_conversation_interactions");
   if (modelsUpgrade) migrationNames.push("20261218000100_image_attachments");
+  if (phase08Upgrade)
+    migrationNames.push("20261218000200_model_preferences_and_attribution");
   await fixture.connect();
   try {
     for (const migration of migrationNames) {
@@ -233,6 +245,20 @@ async function seedBaseline(
         [user, conversation, owner, image],
       );
     }
+    if (phase08Upgrade) {
+      await fixture.query(
+        'UPDATE "UserAccount" SET "preferredModelId" = $1 WHERE id = $2',
+        ["sensenova-6.9-flash", account],
+      );
+      await fixture.query(
+        'UPDATE "GenerationRun" SET "modelId" = $1, "outputTokens" = 10, "reasoningTokens" = 3 WHERE id = $2',
+        ["sensenova-6.8-flash-lite", run],
+      );
+      await fixture.query(
+        'UPDATE "DeletedGenerationAdmission" SET "modelId" = $1 WHERE "ownerId" = $2',
+        ["sensenova-6.9-flash", principal],
+      );
+    }
     return {
       image,
       run,
@@ -241,6 +267,7 @@ async function seedBaseline(
       account,
       session,
       interactionsUpgrade,
+      phase08Upgrade,
     };
   } finally {
     await fixture.end();
@@ -251,6 +278,35 @@ async function verifyBaseline(url, baseline) {
   const fixture = new pg.Client({ connectionString: url });
   await fixture.connect();
   try {
+    if (baseline.phase08Upgrade) {
+      const preserved = await fixture.query(
+        `
+        SELECT a."preferredModelId", r."modelId", r."reasoningTokens",
+          d."modelId" AS "archivedModel",
+          (SELECT count(*)::int FROM "AuthThrottleBucket") AS buckets
+        FROM "UserAccount" a
+        JOIN "DeletedGenerationAdmission" d ON d."ownerId" = a."principalId"
+        CROSS JOIN "GenerationRun" r
+        WHERE a.id = $1 AND r.id = $2
+      `,
+        [baseline.account, baseline.run],
+      );
+      const [row] = preserved.rows;
+      if (
+        !row ||
+        row.preferredModelId !== "sensenova-6.9-flash" ||
+        row.modelId !== "sensenova-6.8-flash-lite" ||
+        row.reasoningTokens !== 3 ||
+        row.archivedModel !== "sensenova-6.9-flash" ||
+        row.buckets !== 0
+      )
+        throw new Error(
+          "Phase 08 model and accounting preservation check failed",
+        );
+      console.log(
+        "Phase 08 preferences, model attribution and reported usage preserved.",
+      );
+    }
     const result = await fixture.query(
       `
       SELECT p.kind, r."reasoningEffort" AS effort, a.content,

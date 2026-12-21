@@ -10,11 +10,15 @@ import { parseEnvironment } from "./config/environment.js";
 import { ErrorFilter } from "./http/error.filter.js";
 import { AuthenticatedModule } from "./modules/auth/authenticated-module.js";
 import type { ExecutionSettings } from "./modules/auth/authenticated-module.js";
-import { configuredExecution } from "./modules/auth/infrastructure/auth-config.js";
+import {
+  configuredExecution,
+  validateAuthStartup,
+} from "./modules/auth/infrastructure/auth-config.js";
 import { authBoundary } from "./modules/auth/presentation/auth-http.js";
 
 export async function bootstrap(execution?: ExecutionSettings) {
   const config = parseEnvironment(process.env);
+  validateAuthStartup(config, process.env, execution !== undefined);
   const logger = new ConsoleLogger({ json: true });
   const authEnabled = process.env.ELFI_AUTH_ENABLED === "true";
   const module = authEnabled
@@ -44,7 +48,7 @@ export async function bootstrap(execution?: ExecutionSettings) {
       const started = performance.now();
       request.requestId = requestId;
       response.setHeader("X-Request-Id", requestId);
-      response.on("finish", () => {
+      response.once("close", () => {
         logger.log(
           JSON.stringify({
             requestId,
@@ -54,6 +58,7 @@ export async function bootstrap(execution?: ExecutionSettings) {
                 ? request.route.path
                 : "unmatched",
             status: response.statusCode,
+            outcome: response.writableFinished ? "finished" : "disconnected",
             durationMs: Math.round(performance.now() - started),
           }),
         );
@@ -62,8 +67,8 @@ export async function bootstrap(execution?: ExecutionSettings) {
     },
   );
   if (authEnabled) app.use("/v1", authBoundary(config.webOrigin));
-  app.use(json({ limit: "32kb" }));
-  app.use(urlencoded({ extended: false, limit: "32kb" }));
+  app.use(json({ limit: "32kb", inflate: false }));
+  app.use(urlencoded({ extended: false, limit: "32kb", inflate: false }));
   if (!authEnabled)
     app.enableCors({ origin: config.webOrigin, credentials: true });
   app.useGlobalPipes(

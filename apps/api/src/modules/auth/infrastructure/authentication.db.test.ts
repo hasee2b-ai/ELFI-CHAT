@@ -6,6 +6,7 @@ import { Authentication } from "../application/authentication.js";
 import { tokenDigest } from "../application/policy.js";
 import { PasswordHasher } from "./password-hasher.js";
 import { PrismaAuthRepository } from "./prisma-auth-repository.js";
+import { PrismaAuthThrottle } from "./prisma-auth-throttle.js";
 import { AuthenticatedGeneration } from "./authenticated-generation.js";
 import { GenerationError } from "../../generation/application/generation-error.js";
 import type { AIProvider } from "../../generation/application/contracts.js";
@@ -32,10 +33,105 @@ describe.skipIf(!databaseUrl)("PostgreSQL authentication and executor", () => {
       hasher,
       await hasher.hash("dummy fixture passphrase"),
       () => undefined,
+      new PrismaAuthThrottle(client),
     );
   });
   afterAll(async () => {
     await client?.$disconnect();
+  });
+
+  it("serializes attempts across independent clients and preserves the window across replacement", async () => {
+    const rival = new PrismaClient({
+      adapter: new PrismaPg({ connectionString: databaseUrl }),
+    });
+    try {
+      const first = new PrismaAuthThrottle(client);
+      const second = new PrismaAuthThrottle(rival);
+      const identity = "parallel-throttle@example.test";
+      await rival.$connect();
+      const attempts = [];
+      for (let pair = 0; pair < 7; pair++) {
+        attempts.push(
+          ...(await Promise.allSettled([
+            first.take("login-identity", identity),
+            second.take("login-identity", identity),
+          ])),
+        );
+      }
+      expect(
+        attempts.filter((result) => result.status === "fulfilled"),
+      ).toHaveLength(10);
+      for (const attempt of attempts) {
+        if (attempt.status === "rejected")
+          expect(attempt.reason).toMatchObject({
+            status: 429,
+            retryAfter: expect.any(Number),
+          });
+      }
+      await expect(
+        new PrismaAuthThrottle(rival).take("login-identity", identity),
+      ).rejects.toMatchObject({ status: 429 });
+      await expect(second.take("login-ip", identity)).resolves.toBeUndefined();
+      const key = new Uint8Array(tokenDigest("login-identity:" + identity));
+      await client.authThrottleBucket.update({
+        where: { key },
+        data: { expiresAt: new Date(0) },
+      });
+      await expect(
+        second.take("login-identity", identity),
+      ).resolves.toBeUndefined();
+      await expect(
+        client.authThrottleBucket.findUnique({ where: { key } }),
+      ).resolves.toMatchObject({ attempts: 1 });
+    } finally {
+      await rival.$disconnect();
+    }
+  });
+
+  it("caps a shard, expires only obsolete records, and limits maintenance batches", async () => {
+    const throttle = new PrismaAuthThrottle(client);
+    const scope = "register";
+    const identity = "capacity-fixture";
+    const key = tokenDigest(scope + ":" + identity);
+    const shard = key.readUInt8(0) % 128;
+    const expiry = new Date(Date.now() + 60_000);
+    const keys = Array.from(
+      { length: 32 },
+      (_, index) => new Uint8Array(tokenDigest("capacity-row:" + index)),
+    );
+    await client.authThrottleBucket.createMany({
+      data: keys.map((key) => ({ key, shard, attempts: 1, expiresAt: expiry })),
+    });
+    const expired = Array.from(
+      { length: 205 },
+      (_, index) => new Uint8Array(tokenDigest("expired-row:" + index)),
+    );
+    try {
+      await expect(throttle.take(scope, identity)).rejects.toMatchObject({
+        status: 503,
+      });
+      await client.authThrottleBucket.createMany({
+        data: expired.map((key) => ({
+          key,
+          shard: (shard + 1) % 128,
+          attempts: 1,
+          expiresAt: new Date(0),
+        })),
+      });
+      await expect(throttle.cleanup()).resolves.toBe(200);
+      await expect(
+        client.authThrottleBucket.count({ where: { key: { in: keys } } }),
+      ).resolves.toBe(32);
+      await client.authThrottleBucket.updateMany({
+        where: { key: { equals: keys[0] } },
+        data: { expiresAt: new Date(0) },
+      });
+      await expect(throttle.take(scope, identity)).resolves.toBeUndefined();
+    } finally {
+      await client.authThrottleBucket.deleteMany({
+        where: { key: { in: [...keys, ...expired, new Uint8Array(key)] } },
+      });
+    }
   });
 
   it("isolates development principals and registers concurrent duplicates atomically", async () => {
@@ -81,7 +177,13 @@ describe.skipIf(!databaseUrl)("PostgreSQL authentication and executor", () => {
     await expect(auth.require(first.token)).rejects.toMatchObject({
       status: 401,
     });
-    await Promise.all([auth.renew(second.token), auth.logout(second.token)]);
+    const [renewal, logout] = await Promise.allSettled([
+      auth.renew(second.token),
+      auth.logout(second.token),
+    ]);
+    expect(logout.status).toBe("fulfilled");
+    if (renewal.status === "rejected")
+      expect(renewal.reason).toMatchObject({ status: 401 });
     await expect(auth.renew(second.token)).rejects.toMatchObject({
       status: 401,
     });

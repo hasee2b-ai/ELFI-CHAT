@@ -65,7 +65,7 @@ Previously listed Markdown, model catalog, capability-driven controls, stream re
 
 ## 09 — Security and scalability
 
-Threat model, rate/quotas under load, observability, backups, rotation, graceful scaling, and accessibility review. Requires separate authorization.
+Threat model, rate/quotas under load, observability, backups, rotation, graceful scaling, and accessibility review. Phase 09 is complete and owner-accepted following the final local verification. See the [security and scalability audit](PHASE09_SECURITY_SCALABILITY.md). Public ingress, account recovery, wider QA and deployment remain separate gates.
 
 ## 10 — Testing and quality assurance
 

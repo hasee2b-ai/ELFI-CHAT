@@ -20,8 +20,17 @@ const config: NextConfig = {
     return [
       {
         source: "/app/:path*",
-        headers: [{ key: "Cache-Control", value: "private, no-store" }],
+        headers: [
+          { key: "Cache-Control", value: "private, no-store" },
+          { key: "X-Robots-Tag", value: "noindex, nofollow" },
+        ],
       },
+      ...["/login", "/register", "/workspace-preview", "/v1/:path*"].map(
+        (source) => ({
+          source,
+          headers: [{ key: "X-Robots-Tag", value: "noindex, nofollow" }],
+        }),
+      ),
       {
         source: "/:path*",
         headers: [

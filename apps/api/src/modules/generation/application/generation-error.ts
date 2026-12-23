@@ -2,6 +2,7 @@ export type GenerationErrorCode =
   | "INVALID_REQUEST"
   | "GENERATION_UNAVAILABLE"
   | "UNSUPPORTED_CAPABILITY"
+  | "IMAGE_INPUT_UNAVAILABLE"
   | "PROVIDER_UNAVAILABLE"
   | "PROVIDER_AUTH_FAILED"
   | "PROVIDER_ACCESS_DENIED"
@@ -33,6 +34,10 @@ const definitions: Record<
   UNSUPPORTED_CAPABILITY: {
     status: 422,
     message: "Model capability is unavailable",
+  },
+  IMAGE_INPUT_UNAVAILABLE: {
+    status: 422,
+    message: "Switch to Flash Lite to continue with image context.",
   },
   PROVIDER_UNAVAILABLE: { status: 503, message: "AI provider is unavailable" },
   PROVIDER_AUTH_FAILED: {

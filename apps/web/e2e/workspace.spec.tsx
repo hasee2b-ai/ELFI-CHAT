@@ -6,7 +6,7 @@ import type { ChatMessage } from "../src/features/chat/types";
 test("appearance persists and system follows the operating system", async ({
   page,
 }) => {
-  await page.goto("/");
+  await page.goto("/workspace-preview");
   await expect(page.locator(".workspace")).toHaveAttribute(
     "data-interactive",
     "true",
@@ -48,7 +48,7 @@ test("theme control works by keyboard without View Transitions", async ({
       configurable: true,
     });
   });
-  await page.goto("/");
+  await page.goto("/workspace-preview");
   const toggle = page.getByRole("button", { name: "Switch to dark mode" });
   await toggle.focus();
   await page.keyboard.press("Enter");
@@ -65,7 +65,7 @@ test("rapid theme activation stays consistent with reduced motion", async ({
   page,
 }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
-  await page.goto("/");
+  await page.goto("/workspace-preview");
   const toggle = page.locator(".theme-toggle");
   await toggle.click();
   await toggle.click();
@@ -85,7 +85,7 @@ test("mobile drawer restores keyboard focus and page has no browser errors", asy
     if (message.type() === "error") errors.push(message.text());
   });
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto("/");
+  await page.goto("/workspace-preview");
   await expect(page.locator(".workspace")).toHaveAttribute(
     "data-interactive",
     "true",
@@ -128,36 +128,170 @@ test("mobile drawer restores keyboard focus and page has no browser errors", asy
   expect(errors).toEqual([]);
 });
 
-test("desktop sidebar collapses and expands", async ({ page }) => {
-  await page.goto("/");
+test("desktop sidebar transitions to zero width and restores keyboard access", async ({
+  page,
+}) => {
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  page.on("console", (message) => {
+    if (message.type() === "error") errors.push(message.text());
+  });
+  await page.setViewportSize({ width: 1280, height: 820 });
+  await page.goto("/workspace-preview");
   await expect(page.locator(".workspace")).toHaveAttribute(
     "data-interactive",
     "true",
   );
-  await page.getByRole("button", { name: "Collapse sidebar" }).focus();
+  const sidebar = page.locator(".sidebar");
+  const workspace = page.locator(".workspace");
+  const expand = page.getByRole("button", { name: "Expand sidebar" });
+  const collapse = page.getByRole("button", { name: "Collapse sidebar" });
+  await expect(sidebar).toHaveCSS("width", "264px");
+  await expect(workspace).toHaveCSS("transition-duration", "0.24s");
+  await collapse.focus();
   await page.keyboard.press("Enter");
-  await expect(page.locator(".workspace")).toHaveClass(/workspace-collapsed/);
-  await page.getByRole("button", { name: "Expand sidebar" }).focus();
+  await expect(expand).toBeFocused();
+  await expect(sidebar).toHaveAttribute("inert", "");
+  await expect(sidebar).toHaveCSS("width", "0px");
+  await expect(page.locator(".main")).toHaveCSS("width", "1280px");
+  await expect(sidebar.locator(".sidebar-panel")).toHaveCSS("opacity", "0");
+  await expect(expand).toBeFocused();
+
+  const frames = await sidebar.evaluate(async (element) => {
+    const button = document.querySelector<HTMLButtonElement>(".expand-button");
+    const panel = element.querySelector(".sidebar-panel");
+    const composer = document.querySelector(".composer-wrap");
+    if (!button || !panel || !composer)
+      throw new Error("Missing workspace controls");
+    button.click();
+    const samples = [];
+    for (let frame = 0; frame < 20; frame++) {
+      await new Promise<void>((resolve) =>
+        requestAnimationFrame(() => resolve()),
+      );
+      const bounds = element.getBoundingClientRect();
+      const composerBounds = composer.getBoundingClientRect();
+      samples.push({
+        width: bounds.width,
+        panelWidth: panel.getBoundingClientRect().width,
+        opacity: Number(getComputedStyle(panel).opacity),
+        overflow: document.documentElement.scrollWidth > innerWidth,
+        centerError: Math.abs(
+          composerBounds.left +
+            composerBounds.width / 2 -
+            (bounds.width + innerWidth) / 2,
+        ),
+      });
+    }
+    return samples;
+  });
+  expect(
+    frames.some(
+      ({ width, opacity }) =>
+        width > 0 && width < 264 && opacity > 0 && opacity < 1,
+    ),
+  ).toBe(true);
+  expect(
+    frames.every(
+      ({ panelWidth, overflow, centerError }) =>
+        panelWidth === 264 && !overflow && centerError < 1,
+    ),
+  ).toBe(true);
+  await expect(sidebar).toHaveCSS("width", "264px");
+  await expect(collapse).toBeFocused();
   await page.keyboard.press("Enter");
-  await expect(page.locator(".workspace")).not.toHaveClass(
-    /workspace-collapsed/,
+  await expect(expand).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(collapse).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(expand).toBeFocused();
+  await expect(sidebar).toHaveCSS("width", "0px");
+  await expect(sidebar).toHaveAttribute("inert", "");
+  await page.keyboard.press("Tab");
+  await expect(
+    page.getByRole("button", { name: /Switch to (dark|light) mode/ }),
+  ).toBeFocused();
+  expect(errors).toEqual([]);
+});
+
+test("workspace uses borderless structural surfaces in both themes", async ({
+  page,
+}) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto("/workspace-preview");
+  await expect(page.locator(".workspace")).toHaveAttribute(
+    "data-interactive",
+    "true",
   );
+  const sidebar = page.locator(".sidebar");
+  const main = page.locator(".workspace > .main");
+  const expectSurfaces = async () => {
+    await expect(sidebar).toHaveCSS("border-right-width", "0px");
+    await expect(sidebar.locator(".sidebar-body")).toHaveCSS(
+      "border-top-width",
+      "0px",
+    );
+    await expect(sidebar.locator(".sidebar-footer")).toHaveCSS(
+      "border-top-width",
+      "0px",
+    );
+    await expect(main.locator(".topbar")).toHaveCSS(
+      "border-bottom-width",
+      "0px",
+    );
+    await expect(main.locator(".composer")).toHaveCSS(
+      "border-top-width",
+      "1px",
+    );
+    const sidebarColor = await sidebar.evaluate(
+      (element) => getComputedStyle(element).backgroundColor,
+    );
+    await expect(main).not.toHaveCSS("background-color", sidebarColor);
+  };
+  for (const colorScheme of ["light", "dark"] as const) {
+    await page.emulateMedia({ colorScheme });
+    await expect(page.locator("html")).toHaveCSS("color-scheme", colorScheme);
+    for (const width of [1280, 800, 390]) {
+      await page.setViewportSize({ width, height: 820 });
+      if (width === 390)
+        await page.getByRole("button", { name: "Open navigation" }).click();
+      await expectSurfaces();
+      await page.screenshot({
+        path: `test-results/workspace-cleanup/${width}-${colorScheme}.png`,
+      });
+      if (width === 390) await page.keyboard.press("Escape");
+      else {
+        await page.getByRole("button", { name: "Collapse sidebar" }).click();
+        await expect(sidebar).toHaveCSS("width", "0px");
+        await expectSurfaces();
+        await page.screenshot({
+          path: `test-results/sidebar-transition/${width}-collapsed-${colorScheme}.png`,
+        });
+        await page.getByRole("button", { name: "Expand sidebar" }).click();
+      }
+    }
+  }
 });
 
 test("reduced motion removes the drawer transition", async ({ page }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto("/");
+  await page.goto("/workspace-preview");
   const duration = await page
     .locator(".sidebar")
     .evaluate((element) => getComputedStyle(element).transitionDuration);
   expect(parseFloat(duration)).toBeLessThanOrEqual(0.001);
+  await page.setViewportSize({ width: 1280, height: 820 });
+  await expect(page.locator(".workspace")).toHaveCSS(
+    "transition-property",
+    "none",
+  );
 });
 
 test("composer preserves a multiline draft while generation is unavailable", async ({
   page,
 }) => {
-  await page.goto("/");
+  await page.goto("/workspace-preview");
   const draft = page.getByRole("textbox", { name: "Message ELFI CHAT" });
   await draft.fill("First line\nSecond line");
   await expect(draft).toHaveValue("First line\nSecond line");
@@ -175,7 +309,7 @@ test("composer remains reachable in a short mobile viewport", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 390, height: 420 });
-  await page.goto("/");
+  await page.goto("/workspace-preview");
   const draft = page.getByRole("textbox", { name: "Message ELFI CHAT" });
   await draft.fill("Draft while the viewport is short");
   const box = await draft.boundingBox();
@@ -189,7 +323,7 @@ test("isolated populated conversation fixture stays within the transcript rail",
   page,
 }) => {
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto("/");
+  await page.goto("/workspace-preview");
   const messages: ChatMessage[] = [
     {
       id: "fixture-user",
@@ -266,7 +400,7 @@ for (const width of [1920, 1366, 1024, 768, 390, 320]) {
                 ? 768
                 : 1080,
     });
-    await page.goto("/");
+    await page.goto("/workspace-preview");
     await expect(
       page.getByRole("heading", { name: "Make room for curiosity." }),
     ).toBeVisible();

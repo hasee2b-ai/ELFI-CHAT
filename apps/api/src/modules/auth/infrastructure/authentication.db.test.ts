@@ -88,6 +88,46 @@ describe.skipIf(!databaseUrl)("PostgreSQL authentication and executor", () => {
     }
   });
 
+  it("fails closed under sustained shard lock contention without consuming an attempt", async () => {
+    const identity = "held-throttle@example.test";
+    const digest = tokenDigest("login-identity:" + identity);
+    const shard = digest.readUInt8(0) % 128;
+    let markAcquired!: () => void;
+    let releaseLock!: () => void;
+    const acquired = new Promise<void>((resolve) => {
+      markAcquired = resolve;
+    });
+    const released = new Promise<void>((resolve) => {
+      releaseLock = resolve;
+    });
+    const lock = client.$transaction(
+      async (tx) => {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(1163282516::integer, ${shard}::integer)`;
+        markAcquired();
+        await released;
+      },
+      { timeout: 8_000 },
+    );
+    const throttle = new PrismaAuthThrottle(client);
+    try {
+      await Promise.race([acquired, lock]);
+      await expect(
+        throttle.take("login-identity", identity),
+      ).rejects.toMatchObject({ status: 503 });
+    } finally {
+      releaseLock();
+      await lock;
+    }
+    const where = { key: new Uint8Array(digest) };
+    await expect(
+      client.authThrottleBucket.findUnique({ where }),
+    ).resolves.toBeNull();
+    await throttle.take("login-identity", identity);
+    await expect(
+      client.authThrottleBucket.findUnique({ where }),
+    ).resolves.toMatchObject({ attempts: 1 });
+  });
+
   it("caps a shard, expires only obsolete records, and limits maintenance batches", async () => {
     const throttle = new PrismaAuthThrottle(client);
     const scope = "register";

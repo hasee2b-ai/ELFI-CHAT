@@ -1,6 +1,13 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { ChatWorkspace } from "../features/chat/components/chat-workspace";
 import { LocalInferenceWorkspace } from "../features/chat/components/local-inference-workspace";
 import { loadLocalConversations } from "../features/chat/services/local-chat-service";
@@ -17,20 +24,25 @@ import {
 import { manageConversation } from "../features/chat/services/conversation-management";
 import type { ConversationMutation } from "../features/chat/services/conversation-management";
 import { WorkspaceHistoryPlaceholder } from "./workspace-loading";
+import { Brand } from "./brand";
 
-export function Brand({ compact = false }: { compact?: boolean }) {
+function SidebarIcon({ closing = false }: { closing?: boolean }) {
   return (
-    <span className="brand" aria-label="ELFI CHAT">
-      <svg className="brand-mark" viewBox="0 0 32 32" aria-hidden="true">
-        <path d="M4 5h24M4 16h17M4 27h24M4 5v22" />
-        <path className="brand-mark-accent" d="M23 16h5" />
-      </svg>
-      {!compact && (
-        <span className="brand-name">
-          ELFI <strong>CHAT</strong>
-        </span>
-      )}
-    </span>
+    <svg
+      viewBox="0 0 20 20"
+      width="18"
+      height="18"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <rect x="2.5" y="3.5" width="15" height="13" rx="2" />
+      <path d="M8 4v12" />
+      <path d={closing ? "m14 8-2 2 2 2" : "m12 8 2 2-2 2"} />
+    </svg>
   );
 }
 
@@ -50,7 +62,9 @@ export function WorkspaceShell({
   const historyFetch = authenticated ? authenticatedFetch : undefined;
   const [theme, setTheme] = useState<Theme>("system");
   const [navigationOpen, setNavigationOpen] = useState(false);
+  const [mobileLayout, setMobileLayout] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
+  const sidebarId = useId();
   const [interactive, setInteractive] = useState(false);
   const [resetVersion, setResetVersion] = useState(0);
   const [historyState, setHistoryState] = useState<
@@ -70,6 +84,9 @@ export function WorkspaceShell({
   const [generationBusy, setGenerationBusy] = useState(false);
   const menuButton = useRef<HTMLButtonElement>(null);
   const closeButton = useRef<HTMLButtonElement>(null);
+  const expandButton = useRef<HTMLButtonElement>(null);
+  const collapseButton = useRef<HTMLButtonElement>(null);
+  const restoreDesktopFocus = useRef(false);
   const drawer = useRef<HTMLElement>(null);
   const wasOpen = useRef(false);
   const focusComposerOnClose = useRef(false);
@@ -241,16 +258,48 @@ export function WorkspaceShell({
   }, []);
 
   useEffect(() => {
+    const narrow = window.matchMedia("(max-width: 760px)");
+    let active = true;
+    function syncLayout() {
+      if (!active) return;
+      setMobileLayout(narrow.matches);
+      if (!narrow.matches) setNavigationOpen(false);
+    }
+    queueMicrotask(syncLayout);
+    narrow.addEventListener("change", syncLayout);
+    return () => {
+      active = false;
+      narrow.removeEventListener("change", syncLayout);
+    };
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!restoreDesktopFocus.current) return;
+    restoreDesktopFocus.current = false;
+    (collapsed ? expandButton : collapseButton).current?.focus({
+      preventScroll: true,
+    });
+  }, [collapsed]);
+
+  function toggleDesktopSidebar() {
+    restoreDesktopFocus.current = true;
+    setCollapsed((current) => !current);
+  }
+
+  useEffect(() => {
     if (!navigationOpen) {
       if (wasOpen.current) {
         wasOpen.current = false;
         const focusComposer = focusComposerOnClose.current;
         focusComposerOnClose.current = false;
-        const frame = requestAnimationFrame(() =>
-          focusComposer
-            ? document.getElementById("chat-draft")?.focus()
-            : menuButton.current?.focus(),
-        );
+        const frame = requestAnimationFrame(() => {
+          const target = focusComposer
+            ? document.getElementById("chat-draft")
+            : mobileLayout
+              ? menuButton.current
+              : (collapsed ? expandButton : collapseButton).current;
+          target?.focus({ preventScroll: true });
+        });
         return () => cancelAnimationFrame(frame);
       }
       return;
@@ -272,9 +321,12 @@ export function WorkspaceShell({
       const controls = drawer.current?.querySelectorAll<HTMLElement>(
         "button:not([disabled]):not([tabindex='-1']), select:not([disabled])",
       );
-      if (!controls?.length) return;
-      const first = controls[0];
-      const last = controls[controls.length - 1];
+      const visible = Array.from(controls ?? []).filter(
+        (control) => control.getClientRects().length > 0,
+      );
+      const first = visible[0];
+      const last = visible.at(-1);
+      if (!first || !last) return;
       if (event.shiftKey && document.activeElement === first) {
         event.preventDefault();
         last.focus();
@@ -289,7 +341,7 @@ export function WorkspaceShell({
       document.body.style.overflow = previousOverflow;
       window.removeEventListener("keydown", handleKey);
     };
-  }, [navigationOpen]);
+  }, [collapsed, mobileLayout, navigationOpen]);
 
   function closeNavigation() {
     setNavigationOpen(false);
@@ -323,179 +375,184 @@ export function WorkspaceShell({
       className={`workspace ${collapsed ? "workspace-collapsed" : ""}`}
       data-interactive={interactive}
     >
-      <a className="skip-link" href="#main-content">
+      <a className="skip-link" href="#main-content" inert={navigationOpen}>
         Skip to workspace
       </a>
       <aside
         ref={drawer}
+        id={sidebarId}
         className={`sidebar ${navigationOpen ? "sidebar-open" : ""}`}
         aria-label="Conversation navigation"
         role={navigationOpen ? "dialog" : undefined}
         aria-modal={navigationOpen ? true : undefined}
+        inert={!navigationOpen && (mobileLayout || collapsed)}
       >
-        <div className="sidebar-header">
-          <Brand compact={collapsed && !navigationOpen} />
-          <button
-            ref={closeButton}
-            className="icon-button mobile-close"
-            type="button"
-            onClick={closeNavigation}
-            aria-label="Close navigation"
-          >
-            ×
-          </button>
-        </div>
-        <div className="sidebar-body">
-          <button
-            className="new-chat-button"
-            type="button"
-            onClick={newChat}
-            disabled={generationBusy}
-            title={
-              generationBusy
-                ? "Wait for the current response or stop it"
-                : "New chat"
-            }
-            aria-label="New chat"
-          >
-            <span aria-hidden="true">+</span>
-            {(!collapsed || navigationOpen) && <span>New chat</span>}
-          </button>
-          {authenticated && (
-            <ConversationSearch
-              disabled={generationBusy}
-              onSelect={selectConversation}
-            />
-          )}
-          <div className="sidebar-section-label">Conversations</div>
-          {(!collapsed || navigationOpen) && (
-            <>
-              {historyState === "loading" && !conversations.length ? (
-                <>
-                  <p
-                    className={authenticated ? "sr-only" : undefined}
-                    role="status"
-                  >
-                    Loading conversations…
-                  </p>
-                  {authenticated && <WorkspaceHistoryPlaceholder />}
-                </>
-              ) : conversations.length ? (
-                <nav
-                  aria-label="Saved conversations"
-                  className="conversation-list"
-                >
-                  {[true, false].map((pinned) => {
-                    const group = conversations.filter(
-                      (item) => Boolean(item.pinnedAt) === pinned,
-                    );
-                    if (!group.length) return null;
-                    return (
-                      <div key={String(pinned)} className="conversation-group">
-                        {pinned && (
-                          <h2 className="conversation-pinned-heading">
-                            Pinned
-                          </h2>
-                        )}
-                        {group
-                          .sort(
-                            (a, b) =>
-                              (b.pinnedAt ?? "").localeCompare(
-                                a.pinnedAt ?? "",
-                              ) ||
-                              b.lastActivityAt.localeCompare(
-                                a.lastActivityAt,
-                              ) ||
-                              b.id.localeCompare(a.id),
-                          )
-                          .map((conversation) => (
-                            <div
-                              className="conversation-row"
-                              key={conversation.id}
-                            >
-                              <button
-                                type="button"
-                                className="conversation-link"
-                                aria-current={
-                                  selectedConversationId === conversation.id
-                                    ? "page"
-                                    : undefined
-                                }
-                                disabled={generationBusy}
-                                title={
-                                  generationBusy
-                                    ? "Wait for the current response or stop it"
-                                    : conversation.title
-                                }
-                                onClick={() =>
-                                  selectConversation(conversation.id)
-                                }
-                              >
-                                {pinned && <ConversationIcon name="pin" />}
-                                <span>{conversation.title}</span>
-                              </button>
-                              {authenticated && (
-                                <ConversationActions
-                                  item={conversation}
-                                  onMutation={mutateConversation}
-                                />
-                              )}
-                            </div>
-                          ))}
-                      </div>
-                    );
-                  })}
-                </nav>
-              ) : (
-                (historyState === "ready" ||
-                  (!authenticated && historyState === "idle")) && (
-                  <p>No conversations yet.</p>
-                )
-              )}
-              {historyState === "error" && (
-                <p role="alert">
-                  Conversation history is unavailable.{" "}
-                  <button type="button" onClick={() => void refreshHistory()}>
-                    Try again
-                  </button>
-                </p>
-              )}
-              {historyCursor && (
-                <button
-                  type="button"
-                  className="conversation-more"
-                  disabled={historyState === "loading"}
-                  onClick={() => {
-                    void loadMoreHistory();
-                  }}
-                >
-                  Load more conversations
-                </button>
-              )}
-            </>
-          )}
-        </div>
-        <div className="sidebar-footer">
-          {!authenticated && (
+        <div className="sidebar-panel">
+          <div className="sidebar-header">
+            <Brand />
             <button
-              className="system-appearance"
+              ref={collapseButton}
+              className="icon-button collapse-button"
               type="button"
-              aria-pressed={theme === "system"}
-              onClick={() => chooseTheme("system")}
+              aria-label="Collapse sidebar"
+              title="Collapse sidebar"
+              aria-controls={sidebarId}
+              onClick={toggleDesktopSidebar}
             >
-              System appearance
+              <SidebarIcon closing />
             </button>
-          )}
-          <button
-            className="icon-button collapse-button"
-            type="button"
-            aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
-            title={collapsed ? "Expand sidebar" : "Collapse sidebar"}
-            aria-expanded={!collapsed}
-            onClick={() => setCollapsed(!collapsed)}
-          >
-            {collapsed ? "→" : "←"}
-          </button>
+            <button
+              ref={closeButton}
+              className="icon-button mobile-close"
+              type="button"
+              onClick={closeNavigation}
+              aria-label="Close navigation"
+            >
+              <SidebarIcon closing />
+            </button>
+          </div>
+          <div className="sidebar-body">
+            <button
+              className="new-chat-button"
+              type="button"
+              onClick={newChat}
+              disabled={generationBusy}
+              title={
+                generationBusy
+                  ? "Wait for the current response or stop it"
+                  : "New chat"
+              }
+              aria-label="New chat"
+            >
+              <span aria-hidden="true">+</span>
+              <span>New chat</span>
+            </button>
+            {authenticated && (
+              <ConversationSearch
+                disabled={generationBusy}
+                onSelect={selectConversation}
+              />
+            )}
+            <div className="sidebar-section-label">Conversations</div>
+            {historyState === "loading" && !conversations.length ? (
+              <>
+                <p
+                  className={authenticated ? "sr-only" : undefined}
+                  role="status"
+                >
+                  Loading conversations…
+                </p>
+                {authenticated && <WorkspaceHistoryPlaceholder />}
+              </>
+            ) : conversations.length ? (
+              <nav
+                aria-label="Saved conversations"
+                className="conversation-list"
+              >
+                {[true, false].map((pinned) => {
+                  const group = conversations.filter(
+                    (item) => Boolean(item.pinnedAt) === pinned,
+                  );
+                  if (!group.length) return null;
+                  return (
+                    <div key={String(pinned)} className="conversation-group">
+                      {pinned && (
+                        <h2 className="conversation-pinned-heading">Pinned</h2>
+                      )}
+                      {group
+                        .sort(
+                          (a, b) =>
+                            (b.pinnedAt ?? "").localeCompare(
+                              a.pinnedAt ?? "",
+                            ) ||
+                            b.lastActivityAt.localeCompare(a.lastActivityAt) ||
+                            b.id.localeCompare(a.id),
+                        )
+                        .map((conversation) => (
+                          <div
+                            className="conversation-row"
+                            key={conversation.id}
+                          >
+                            <button
+                              type="button"
+                              className="conversation-link"
+                              aria-current={
+                                selectedConversationId === conversation.id
+                                  ? "page"
+                                  : undefined
+                              }
+                              disabled={generationBusy}
+                              title={
+                                generationBusy
+                                  ? "Wait for the current response or stop it"
+                                  : conversation.title
+                              }
+                              onClick={() =>
+                                selectConversation(conversation.id)
+                              }
+                            >
+                              {pinned && <ConversationIcon name="pin" />}
+                              <span>{conversation.title}</span>
+                            </button>
+                            {authenticated && (
+                              <ConversationActions
+                                item={conversation}
+                                onMutation={mutateConversation}
+                              />
+                            )}
+                          </div>
+                        ))}
+                    </div>
+                  );
+                })}
+              </nav>
+            ) : (
+              (historyState === "ready" ||
+                (!authenticated && historyState === "idle")) && (
+                <p>No conversations yet.</p>
+              )
+            )}
+            {historyState === "error" && (
+              <p role="alert">
+                Conversation history is unavailable.{" "}
+                <button type="button" onClick={() => void refreshHistory()}>
+                  Try again
+                </button>
+              </p>
+            )}
+            {historyCursor && (
+              <button
+                type="button"
+                className="conversation-more"
+                disabled={historyState === "loading"}
+                onClick={() => {
+                  void loadMoreHistory();
+                }}
+              >
+                Load more conversations
+              </button>
+            )}
+          </div>
+          <div className="sidebar-footer">
+            {authenticated && accountEmail && onLogout && (
+              <AccountMenu
+                email={accountEmail}
+                onLogout={onLogout}
+                systemAppearance={theme === "system"}
+                onSystemAppearance={() => chooseTheme("system")}
+              />
+            )}
+            {!authenticated && (
+              <button
+                className="system-appearance"
+                type="button"
+                aria-pressed={theme === "system"}
+                onClick={() => chooseTheme("system")}
+              >
+                System appearance
+              </button>
+            )}
+          </div>
         </div>
       </aside>
       {navigationOpen && (
@@ -503,31 +560,39 @@ export function WorkspaceShell({
           className="scrim"
           type="button"
           aria-label="Close navigation"
+          tabIndex={-1}
           onClick={closeNavigation}
         />
       )}
       <main className="main" id="main-content" inert={navigationOpen}>
         <header className="topbar">
           <div className="topbar-identity">
+            <div className="sidebar-reopen">
+              {collapsed && (
+                <button
+                  ref={expandButton}
+                  className="icon-button expand-button"
+                  type="button"
+                  aria-label="Expand sidebar"
+                  title="Expand sidebar"
+                  aria-controls={sidebarId}
+                  aria-expanded={false}
+                  onClick={toggleDesktopSidebar}
+                >
+                  <SidebarIcon />
+                </button>
+              )}
+            </div>
             <button
               ref={menuButton}
               className="icon-button mobile-menu"
               type="button"
               aria-label="Open navigation"
               aria-expanded={navigationOpen}
+              aria-controls={sidebarId}
               onClick={() => setNavigationOpen(true)}
             >
-              <svg
-                viewBox="0 0 24 24"
-                width="20"
-                height="20"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.8"
-                aria-hidden="true"
-              >
-                <path d="M4 7h16M4 12h16M4 17h16" />
-              </svg>
+              <SidebarIcon />
             </button>
             <span className="topbar-title">
               {conversations.find((item) => item.id === selectedConversationId)
@@ -548,14 +613,6 @@ export function WorkspaceShell({
           </div>
           <div className="auth-topbar-actions">
             <AppearanceControl theme={theme} onChange={chooseTheme} />
-            {authenticated && accountEmail && onLogout && (
-              <AccountMenu
-                email={accountEmail}
-                onLogout={onLogout}
-                systemAppearance={theme === "system"}
-                onSystemAppearance={() => chooseTheme("system")}
-              />
-            )}
           </div>
         </header>
         {localEnabled ? (

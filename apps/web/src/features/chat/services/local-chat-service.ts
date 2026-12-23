@@ -418,6 +418,21 @@ export class LocalChatService implements ChatService {
         throw new LocalChatFailure(
           "The original message is no longer available.",
         );
+      if (response.status === 422) {
+        const payload: unknown = await response.json().catch(() => undefined);
+        if (
+          record(payload) &&
+          record(payload.error) &&
+          payload.error.code === "IMAGE_INPUT_UNAVAILABLE"
+        )
+          throw new LocalChatFailure(
+            options.conversationId &&
+              !options.regenerateAssistantId &&
+              !options.editUserMessageId
+              ? "Switch to Flash Lite to continue with image context, or choose New chat to use this draft in a text-only conversation."
+              : "Switch to Flash Lite to continue with image context.",
+          );
+      }
       if (response.status === 429) {
         const payload: unknown = await response.json().catch(() => undefined);
         const code =

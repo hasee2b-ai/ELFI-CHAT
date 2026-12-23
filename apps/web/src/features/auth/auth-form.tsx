@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
-import { Brand } from "../../components/workspace-shell";
+import { AuthLayout } from "./auth-layout";
 import { AppearanceControl } from "../../components/appearance-control";
 import type { Theme } from "../../components/appearance-control";
 import { accountPost, announceAccountChange } from "./client";
@@ -146,118 +146,114 @@ export function AuthForm({
   }
 
   return (
-    <main className="auth-page">
-      <header className="auth-header">
-        <Brand />
-        <AppearanceControl theme={theme} onChange={changeTheme} />
-      </header>
-      <div className="auth-content">
-        <section className="auth-panel" aria-labelledby="auth-title">
-          <h1 id="auth-title">
-            {register ? "Create your account" : "Welcome back"}
-          </h1>
-          <p className="auth-description">
-            {register
-              ? "Set up a private workspace for your conversations."
-              : "Sign in to your ELFI CHAT workspace."}
+    <AuthLayout
+      appearance={<AppearanceControl theme={theme} onChange={changeTheme} />}
+    >
+      <section className="auth-panel" aria-labelledby="auth-title">
+        <h1 id="auth-title">
+          {register ? "Start your journey." : "Welcome back."}
+        </h1>
+        <p className="auth-description">
+          {register
+            ? "Create your private ELFI CHAT workspace."
+            : "Sign in to your ELFI CHAT workspace."}
+        </p>
+        {expired && (
+          <p role="status" className="auth-notice">
+            Your session expired. Sign in to continue.
           </p>
-          {expired && (
-            <p role="status" className="auth-notice">
-              Your session expired. Sign in to continue.
-            </p>
-          )}
-          <span className="sr-only" role="status">
-            {busy && (register ? "Creating account..." : "Signing in…")}
-          </span>
-          <form
-            className="auth-form"
-            onSubmit={(event) => {
-              void submit(event);
-            }}
-            aria-busy={busy}
-          >
-            <label htmlFor="account-email">Email address</label>
+        )}
+        <span className="sr-only" role="status">
+          {busy && (register ? "Creating account..." : "Signing in…")}
+        </span>
+        <form
+          className="auth-form"
+          onSubmit={(event) => {
+            void submit(event);
+          }}
+          aria-busy={busy}
+        >
+          <label htmlFor="account-email">Email address</label>
+          <input
+            id="account-email"
+            type="email"
+            name="email"
+            autoComplete="username"
+            maxLength={254}
+            required
+          />
+          <label htmlFor="account-password">Password</label>
+          <div className="auth-password-row">
             <input
-              id="account-email"
-              type="email"
-              name="email"
-              autoComplete="username"
-              maxLength={254}
+              id="account-password"
+              name="password"
+              type={visible ? "text" : "password"}
+              autoComplete={register ? "new-password" : "current-password"}
+              maxLength={512}
+              aria-describedby={register ? "password-guidance" : undefined}
               required
             />
-            <label htmlFor="account-password">Password</label>
-            <div className="auth-password-row">
+            <button
+              type="button"
+              className="auth-text-button"
+              onClick={() => setVisible(!visible)}
+            >
+              {visible ? "Hide" : "Show"}
+              <span className="sr-only"> password</span>
+            </button>
+          </div>
+          {register && (
+            <>
+              <p id="password-guidance" className="auth-field-note">
+                Use at least 15 characters. A passphrase is welcome.
+              </p>
+              <label htmlFor="account-confirmation">Confirm password</label>
               <input
-                id="account-password"
-                name="password"
+                id="account-confirmation"
+                name="confirmation"
                 type={visible ? "text" : "password"}
-                autoComplete={register ? "new-password" : "current-password"}
+                autoComplete="new-password"
                 maxLength={512}
-                aria-describedby={register ? "password-guidance" : undefined}
                 required
               />
-              <button
-                type="button"
-                className="auth-text-button"
-                onClick={() => setVisible(!visible)}
-              >
-                {visible ? "Hide" : "Show"}
-                <span className="sr-only"> password</span>
-              </button>
-            </div>
-            {register && (
-              <>
-                <p id="password-guidance" className="auth-field-note">
-                  Use at least 15 characters. A passphrase is welcome.
-                </p>
-                <label htmlFor="account-confirmation">Confirm password</label>
-                <input
-                  id="account-confirmation"
-                  name="confirmation"
-                  type={visible ? "text" : "password"}
-                  autoComplete="new-password"
-                  maxLength={512}
-                  required
-                />
-              </>
-            )}
-            {message && (
-              <p className="auth-error" role="alert">
-                {message}
-              </p>
-            )}
-            <button type="submit" className="auth-primary" disabled={busy}>
-              {busy && register && (
-                <span className="auth-spinner" aria-hidden="true" />
-              )}
-              {busy
-                ? register
-                  ? "Creating account..."
-                  : "Signing in…"
-                : register
-                  ? "Create account"
-                  : "Sign in"}
-            </button>
-          </form>
-          {(register || registration) && (
-            <div className="auth-footer">
-              {register ? (
-                <Link href="/login">Back to sign in</Link>
-              ) : (
-                <Link href="/register">Create an account</Link>
-              )}
-            </div>
+            </>
           )}
-          <button
-            className="system-appearance"
-            type="button"
-            aria-pressed={theme === "system"}
-            onClick={() => changeTheme("system")}
-          >
-            System appearance
+          {message && (
+            <p className="auth-error" role="alert">
+              {message}
+            </p>
+          )}
+          <button type="submit" className="auth-primary" disabled={busy}>
+            {busy && register && (
+              <span className="auth-spinner" aria-hidden="true" />
+            )}
+            {busy
+              ? register
+                ? "Creating account..."
+                : "Signing in…"
+              : register
+                ? "Create account"
+                : "Sign in"}
           </button>
-        </section>
-      </div>
-    </main>
+        </form>
+        {(register || registration) && (
+          <div className="auth-footer">
+            {register ? (
+              <Link href="/login">Back to sign in</Link>
+            ) : (
+              <Link href="/register">Create an account</Link>
+            )}
+          </div>
+        )}
+        <button
+          className="system-appearance"
+          type="button"
+          aria-pressed={theme === "system"}
+          onClick={() => changeTheme("system")}
+        >
+          System appearance
+        </button>
+      </section>
+    </AuthLayout>
   );
 }

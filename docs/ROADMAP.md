@@ -71,9 +71,26 @@ Threat model, rate/quotas under load, observability, backups, rotation, graceful
 
 Cross-browser, screen-reader, WCAG, end-to-end, failure, load, and release-gate verification. The owner accepted the locally verified release candidate and authenticated workspace refresh correction. See the [Phase 10 QA evidence](PHASE10_QUALITY_ASSURANCE.md) for the remaining deployment and manual verification gates.
 
+### 10.1 — Public landing page and product experience
+
+The owner approved the public homepage, the 10.1A visual refinement, and the final workspace changes for this checkpoint. The landing page introduces the workspace through original examples and preserves sign-in, closed enrollment, and the separate protected-local composition. The workspace refinements include the temporary Flash 6.9 text-only application policy, contextual composer feedback, the account footer, and complete desktop sidebar collapse. See the [Phase 10.1 design and verification record](PHASE10_1_LANDING_PAGE.md).
+
+#### 10.1B — Authentication appearance refinement
+
+The owner approved the shared split-screen layout for the existing sign-in and registration routes. It extends the public violet and warm-neutral palette. Registration availability and authentication behavior retain their existing server contracts.
+
 ## 11 — Production deployment
 
 Platform and region decisions, secrets, rollout, rollback, restore drill, and operational handoff. Deploy only with explicit authorization.
+
+The owner selected Vercel Hobby as the initial target, subject to technical compatibility and the plan's eligibility and usage limits. The deployment sequence is:
+
+- **11A — Temporary development restrictions and production resource policies.** Review hourly and daily admission limits, pilot overrides, output-token caps, concurrency, pilot account entitlements, enrollment restrictions, development flags, and loopback-only execution. Retain security, abuse prevention, and provider cost protections when defining approved production limits.
+- **11B — Vercel compatibility and deployment readiness.** Assess Next.js monorepo deployment, NestJS hosting, the persistent generation executor and recovery, the secure authentication relay, SSE streaming and function deadlines, image upload payload limits, environment variables and secrets, and Hobby-plan eligibility and usage limits. Verify supported deployment boundaries before choosing the service topology.
+- **11C — Hosted database and infrastructure.** Configure the approved PostgreSQL service and connection pooling. Establish backup, restoration, migration, secret rotation, and operational recovery procedures.
+- **11D — Deployment, production verification, and monitoring.** Proceed after explicit authorization and verify authentication, streaming, resource limits, backup restoration, and monitoring in the target environment.
+
+Phase 11 implementation begins after the owner confirms GitHub publication and CI for the Phase 10.1 checkpoint. Compatibility and production readiness remain to be verified.
 
 ## Dependency policy for the approved order
 

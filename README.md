@@ -1,14 +1,16 @@
 # ELFI CHAT
 
-Phase 10 verifies the local release candidate through authenticated browser, accessibility, migration, and synthetic restore and load checks. See the [QA record and manual acceptance checklist](docs/PHASE10_QUALITY_ASSURANCE.md).
+Phase 10 verifies the local release candidate through authenticated browser, accessibility, migration, and synthetic restore and load checks. The owner accepted it, including the workspace refresh correction. See the [Phase 10 QA record](docs/PHASE10_QUALITY_ASSURANCE.md).
+
+Phase 10.1 adds the public homepage at `/`, a shared split-screen account layout, and a borderless workspace with an account footer and a fully collapsible desktop sidebar. In the account composition, `/login` signs users in and `/app` opens their protected workspace. Registration remains conditional on the existing server policy. See the [Phase 10.1 audit record](docs/PHASE10_1_LANDING_PAGE.md).
 
 Phase 09 is complete and owner-accepted. It strengthens credential rate limiting, production configuration, database maintenance and executor shutdown. Read the [security and scalability audit](docs/PHASE09_SECURITY_SCALABILITY.md) before configuring ingress.
 
 The opt-in Phase 07 account workspace uses a PostgreSQL-backed NestJS session. Follow the [Windows startup and manual acceptance guide](docs/PHASE07_OPERATIONS.md).
 
-Phase 08 is complete and owner-accepted for the restricted loopback pilot. The authenticated workspace supports response copying and regeneration, conversation management, full-history search, edit-and-resend forks, text export, private image attachments, and mixed-model conversations. The accepted desktop and mobile interface includes keyboard-operable controls, a compact search dialog, and independent workspace scrolling. Flash-Lite is the initial default. Flash 6.9 requires explicit pilot activation, and its unreliable application multimodal behavior remains a pre-launch gate. See the [roadmap](docs/ROADMAP.md#08--advanced-chat-features) and [provider evidence](docs/SENSENOVA_EVIDENCE.md#phase-08-acceptance-boundary).
+Phase 08 is complete and owner-accepted for the restricted loopback pilot. The authenticated workspace supports response copying and regeneration, conversation management, full-history search, edit-and-resend forks, text export, private image attachments, and mixed-model conversations. The desktop and mobile interface includes keyboard-operable controls, a compact search dialog, and independent workspace scrolling. Flash Lite is the initial default and supports images. Flash 6.9 requires explicit pilot activation and is temporarily text-only in ELFI CHAT pending multimodal verification. See the [roadmap](docs/ROADMAP.md#08--advanced-chat-features) and [provider evidence](docs/SENSENOVA_EVIDENCE.md#phase-08-acceptance-boundary).
 
-ELFI CHAT is an AI conversation workspace under phased development. The normal Next.js app has a responsive chat layout, an editable multiline composer, and safe Markdown and code presentation. Public AI generation is unavailable: Send is disabled, drafts remain editable, and the normal app shows no fabricated conversation or response. The NestJS API currently provides liveness and PostgreSQL-backed readiness only.
+ELFI CHAT is an AI conversation workspace under phased development. The public page uses clearly labeled synthetic interface previews. The authenticated workspace has a responsive layout, editable multiline composer, and safe Markdown and code presentation. Public inference remains unavailable. The default NestJS composition provides liveness and PostgreSQL-backed readiness.
 
 Phase 03 is approved and includes the centered empty conversation composition, separate scrollable active transcript, bottom composer, and right-aligned send action. Phase 04 adds a provider-independent backend engine and SSE writer behind an unmounted access boundary. The running production API still exposes only health endpoints.
 

@@ -89,7 +89,11 @@ test("restores fixture streaming, downloads history, and signs out on mobile", a
   expect(
     await page.evaluate(() => document.documentElement.scrollWidth),
   ).toBeLessThanOrEqual(390);
-  await page.getByRole("button", { name: "Account options" }).click();
+  const openNavigation = page.getByRole("button", { name: "Open navigation" });
+  await expect(openNavigation).toBeFocused();
+  await openNavigation.click();
+  const drawer = page.getByRole("dialog", { name: "Conversation navigation" });
+  await drawer.getByRole("button", { name: "Account options" }).click();
   await page.getByRole("button", { name: "Sign out" }).click();
   await expect(page).toHaveURL(/\/login/);
   await page.goBack({ waitUntil: "commit" });

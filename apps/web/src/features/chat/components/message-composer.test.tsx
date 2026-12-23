@@ -60,6 +60,55 @@ describe("message composer", () => {
     expect(submit).toHaveBeenCalledTimes(1);
   });
 
+  it("blocks image input and retained drafts until the model supports images", () => {
+    const file = new File(["fixture"], "draft.png", { type: "image/png" });
+    const image = { id: "fixture", filename: file.name };
+    const imageDraft = {
+      items: [{ key: image.id, filename: image.filename, saved: image }],
+      images: [image],
+      error: "",
+      uploading: false,
+      add: vi.fn(),
+      remove: vi.fn(),
+      reset: vi.fn(),
+    };
+    const submit = vi.fn();
+    const composer = (imageInput: boolean) => (
+      <MessageComposer
+        value="Describe this"
+        imageDraft={imageDraft}
+        imageInput={imageInput}
+        onChange={vi.fn()}
+        onSubmit={submit}
+        available
+        busy={false}
+      />
+    );
+    const view = render(composer(false));
+    const textarea = screen.getByRole("textbox", { name: "Message ELFI CHAT" });
+    const clipboardData = {
+      getData: () => "",
+      items: [{ kind: "file", getAsFile: () => file }],
+    };
+    expect(screen.queryByRole("button", { name: "Attach images" })).toBeNull();
+    expect(view.container.querySelector('input[type="file"]')).toBeNull();
+    expect(screen.getByRole("button", { name: "View draft.png" })).toBeTruthy();
+    fireEvent.drop(textarea, { dataTransfer: { files: [file] } });
+    fireEvent.paste(textarea, { clipboardData });
+    fireEvent.keyDown(textarea, { key: "Enter" });
+    expect(imageDraft.add).not.toHaveBeenCalled();
+    expect(imageDraft.reset).not.toHaveBeenCalled();
+    expect(submit).not.toHaveBeenCalled();
+
+    view.rerender(composer(true));
+    const picker = screen.getByRole("button", { name: "Attach images" });
+    expect(picker.hasAttribute("disabled")).toBe(false);
+    fireEvent.paste(textarea, { clipboardData });
+    fireEvent.keyDown(textarea, { key: "Enter" });
+    expect(imageDraft.add).toHaveBeenCalledExactlyOnceWith([file]);
+    expect(submit).toHaveBeenCalledOnce();
+  });
+
   it("expands the textarea to a capped height", () => {
     render(<Harness />);
     const textarea = screen.getByRole("textbox", { name: "Message ELFI CHAT" });

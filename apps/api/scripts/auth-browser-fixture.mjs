@@ -31,23 +31,20 @@ const client = new PrismaClient({
   adapter: new PrismaPg({ connectionString: database }),
 });
 try {
-  await new PrismaAuthRepository(client).register(
+  for (const entitledEmail of [
     email,
-    await new PasswordHasher().hash(fixturePassword),
-  );
-  await client.userAccount.update({
-    where: { emailNormalized: email },
-    data: { generationEnabled: true },
-  });
-  const modelingEmail = "modeling@example.test";
-  await new PrismaAuthRepository(client).register(
-    modelingEmail,
-    await new PasswordHasher().hash(fixturePassword),
-  );
-  await client.userAccount.update({
-    where: { emailNormalized: modelingEmail },
-    data: { generationEnabled: true },
-  });
+    "modeling@example.test",
+    "multimodal@example.test",
+  ]) {
+    await new PrismaAuthRepository(client).register(
+      entitledEmail,
+      await new PasswordHasher().hash(fixturePassword),
+    );
+    await client.userAccount.update({
+      where: { emailNormalized: entitledEmail },
+      data: { generationEnabled: true },
+    });
+  }
   const managementEmail = "management@example.test";
   await new PrismaAuthRepository(client).register(
     managementEmail,

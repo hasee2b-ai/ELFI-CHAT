@@ -89,7 +89,50 @@ test("searches complete owned history and downloads readable snapshots without i
       generations.push(request.url());
   });
   await page.setViewportSize({ width: 1366, height: 850 });
+  const historyRoute = /\/v1\/conversations\?limit=50$/;
+  await page.route(historyRoute, (route) =>
+    route.fulfill({
+      json: {
+        data: {
+          items: Array.from({ length: 50 }, (_, index) => ({
+            id: randomUUID(),
+            title: `Layout fixture conversation ${index + 1}`,
+            lastActivityAt: "2026-12-01T12:00:00.000Z",
+          })),
+        },
+      },
+    }),
+  );
   await page.goto("/app");
+  const history = page.locator(".account-workspace .sidebar-body");
+  const historyAccount = page.getByRole("button", { name: "Account options" });
+  await expect
+    .poll(() =>
+      history.evaluate(
+        (element) => element.scrollHeight > element.clientHeight,
+      ),
+    )
+    .toBe(true);
+  const accountBeforeScroll = await historyAccount.boundingBox();
+  const scrollTop = await history.evaluate((element) => {
+    element.scrollTop = element.scrollHeight;
+    return element.scrollTop;
+  });
+  expect(scrollTop).toBeGreaterThan(0);
+  await expect(historyAccount).toBeInViewport({ ratio: 1 });
+  expect(await historyAccount.boundingBox()).toEqual(accountBeforeScroll);
+  await page.getByRole("button", { name: "Collapse sidebar" }).click();
+  await expect(page.locator(".account-workspace .sidebar")).toHaveCSS(
+    "width",
+    "0px",
+  );
+  await page.getByRole("button", { name: "Expand sidebar" }).click();
+  await expect(historyAccount).toBeInViewport({ ratio: 1 });
+  expect(await history.evaluate((element) => element.scrollTop)).toBe(
+    scrollTop,
+  );
+  await page.unroute(historyRoute);
+  await page.reload();
   const search = page.getByRole("button", {
     name: "Search conversations",
     exact: true,
@@ -633,15 +676,15 @@ test("same-origin authentication, logout and private cache checks", async ({
   await page.setViewportSize({ width: 1366, height: 768 });
   await page.goto("/login?returnTo=https://example.test");
   await expect(
-    page.getByRole("heading", { name: "Welcome back" }),
+    page.getByRole("heading", { name: "Welcome back." }),
   ).toBeVisible();
   await page.screenshot({ path: "test-results/auth/login-light.png" });
   await page.emulateMedia({ colorScheme: "dark" });
   await page.screenshot({ path: "test-results/auth/login-dark.png" });
-  const email = randomUUID() + "@example.test";
+  const email = `workspace-review.${randomUUID().slice(0, 8)}@design-and-research.example.test`;
   await page.getByRole("link", { name: "Create an account" }).click();
   await expect(
-    page.getByRole("heading", { name: "Create your account" }),
+    page.getByRole("heading", { name: "Start your journey." }),
   ).toBeVisible();
   await page.getByLabel("Email address").fill(email);
   await page.locator("#account-password").fill(password);
@@ -718,7 +761,26 @@ test("same-origin authentication, logout and private cache checks", async ({
   await expect(page).toHaveURL(origin + "/app");
   const account = page.getByRole("button", { name: "Account options" });
   const signOut = page.getByRole("button", { name: "Sign out" });
+  const sidebar = page.locator(".account-workspace .sidebar");
+  const dropdown = page.locator(".account-dropdown");
   await expect(account).toBeVisible();
+  await expect(account).toHaveAccessibleDescription(email);
+  await expect(
+    sidebar
+      .locator(".sidebar-footer")
+      .getByRole("button", { name: "Account options" }),
+  ).toHaveCount(1);
+  await expect(
+    page.locator(".topbar").getByRole("button", { name: "Account options" }),
+  ).toHaveCount(0);
+  await expect(account.locator(".account-avatar")).toHaveText("W");
+  const emailLabel = account.locator(".account-trigger-email");
+  await expect(emailLabel).toHaveCSS("text-overflow", "ellipsis");
+  expect(
+    await emailLabel.evaluate(
+      (element) => element.scrollWidth > element.clientWidth,
+    ),
+  ).toBe(true);
   await expect(signOut).toBeHidden();
   const sessionRequest = await page.request.get("/v1/auth/session");
   expect(sessionRequest.status()).toBe(200);
@@ -732,7 +794,7 @@ test("same-origin authentication, logout and private cache checks", async ({
   await account.focus();
   await page.keyboard.press("Enter");
   await expect(account).toHaveAttribute("aria-expanded", "true");
-  await expect(page.getByText(email, { exact: true })).toBeVisible();
+  await expect(dropdown.getByText(email, { exact: true })).toBeVisible();
   await page.keyboard.press("Tab");
   const systemAppearance = page.getByRole("button", {
     name: "System appearance",
@@ -749,17 +811,70 @@ test("same-origin authentication, logout and private cache checks", async ({
   await page.screenshot({ path: "test-results/phase08f/profile-light.png" });
   await page.getByText("New conversation", { exact: true }).click();
   await expect(signOut).toBeHidden();
+  await page.getByRole("button", { name: "Switch to dark mode" }).click();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+  await account.click();
+  await expect(systemAppearance).toHaveAttribute("aria-pressed", "false");
+  await systemAppearance.click();
+  await expect(account).toBeFocused();
+  await page.reload();
+  await expect(page.locator("html")).not.toHaveAttribute("data-theme");
   await page.emulateMedia({ colorScheme: "dark" });
   await account.click();
   await page.screenshot({ path: "test-results/auth/profile-dark.png" });
+  await page.keyboard.press("Escape");
+  await sidebar
+    .locator(".sidebar-header")
+    .getByRole("button", { name: "Collapse sidebar" })
+    .click();
+  const expand = page
+    .locator(".topbar")
+    .getByRole("button", { name: "Expand sidebar" });
+  await expect(expand).toBeFocused();
+  await expect(sidebar).toHaveCSS("width", "0px");
+  await expect(sidebar).toHaveAttribute("inert", "");
+  await page.screenshot({
+    path: "test-results/sidebar-transition/authenticated-collapsed-dark.png",
+  });
+  await expand.click();
+  await expect(sidebar).toHaveCSS("width", "264px");
+  await expect(account).toHaveAccessibleDescription(email);
+  await account.click();
+  await expect(signOut).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(account).toBeFocused();
   await page.setViewportSize({ width: 390, height: 844 });
-  const menuBounds = await page.locator(".account-dropdown").boundingBox();
+  const drawerTrigger = page.getByRole("button", { name: "Open navigation" });
+  await drawerTrigger.click();
+  await expect(page.locator(".account-workspace .main")).toHaveAttribute(
+    "inert",
+    "",
+  );
+  await expect(sidebar).toHaveCSS("transform", "matrix(1, 0, 0, 1, 0, 0)");
+  const drawerClose = sidebar.getByRole("button", { name: "Close navigation" });
+  await expect(drawerClose).toBeFocused();
+  await page.keyboard.press("Shift+Tab");
+  await expect(account).toBeFocused();
+  await page.keyboard.press("Enter");
+  const menuBounds = await dropdown.boundingBox();
+  const triggerBounds = await account.boundingBox();
   expect(menuBounds).not.toBeNull();
+  expect(triggerBounds).not.toBeNull();
+  expect((menuBounds?.y ?? 844) + (menuBounds?.height ?? 1)).toBeLessThan(
+    triggerBounds?.y ?? 0,
+  );
   expect(menuBounds?.x ?? -1).toBeGreaterThanOrEqual(0);
   expect((menuBounds?.x ?? 390) + (menuBounds?.width ?? 1)).toBeLessThanOrEqual(
     390,
   );
   await page.screenshot({ path: "test-results/auth/profile-mobile.png" });
+  await page.keyboard.press("Escape");
+  await expect(account).toBeFocused();
+  await expect(sidebar).toHaveAttribute("aria-modal", "true");
+  await page.keyboard.press("Escape");
+  await expect(drawerTrigger).toBeFocused();
+  await drawerTrigger.click();
+  await account.click();
   await page.screenshot({ path: "test-results/auth/workspace.png" });
   const cookie = (await context.cookies()).find(
     ({ name }) => name === "elfi_loopback_session",
@@ -811,21 +926,56 @@ test("rejects absent and hostile origins plus cross-site form submissions", asyn
   expect((await request.get("/v1/conversations")).status()).toBe(401);
 });
 
-test("responsive authentication fits on mobile", async ({ page }) => {
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto("/login");
-  await expect(
-    page.getByRole("heading", { name: "Welcome back" }),
-  ).toBeVisible();
-  expect(
-    await page.evaluate(() => document.documentElement.scrollWidth),
-  ).toBeLessThanOrEqual(390);
-  await page.screenshot({ path: "test-results/auth/mobile.png" });
-  await page.emulateMedia({ colorScheme: "dark" });
-  expect(
-    await page.evaluate(() => document.documentElement.scrollWidth),
-  ).toBeLessThanOrEqual(390);
-  await page.screenshot({ path: "test-results/auth/mobile-dark.png" });
+test("both authentication routes reflow in both appearances", async ({
+  page,
+}) => {
+  test.setTimeout(60_000);
+  for (const path of ["login", "register"]) {
+    await page.goto(`/${path}`);
+    await expect(page.locator(".auth-experience .theme-icon")).toHaveAttribute(
+      "data-ready",
+      "true",
+    );
+    await page.evaluate(() => document.fonts.ready.then(() => undefined));
+    for (const [width, height] of [
+      [1920, 1080],
+      [1366, 768],
+      [1024, 768],
+      [768, 1024],
+      [390, 844],
+      [320, 568],
+    ]) {
+      await page.setViewportSize({ width, height });
+      for (const colorScheme of ["light", "dark"] as const) {
+        await page.emulateMedia({ colorScheme, reducedMotion: "reduce" });
+        await expect(
+          page.getByRole("button", {
+            name:
+              colorScheme === "dark"
+                ? "Switch to light mode"
+                : "Switch to dark mode",
+          }),
+        ).toBeVisible();
+        expect(
+          await page.evaluate(() => document.documentElement.scrollWidth),
+        ).toBeLessThanOrEqual(width);
+        if (width >= 1024) {
+          await expect(page.locator(".auth-primary")).toBeInViewport({
+            ratio: 1,
+          });
+          expect(
+            await page.evaluate(() => document.documentElement.scrollHeight),
+          ).toBe(height);
+        }
+        if ([1366, 768, 390].includes(width)) {
+          await page.screenshot({
+            path: `test-results/auth-10.1b/${path}-${width}-${colorScheme}.png`,
+            caret: "initial",
+          });
+        }
+      }
+    }
+  }
 });
 
 test("authentication cards fit a desktop and scroll naturally on a short mobile viewport", async ({
@@ -835,12 +985,12 @@ test("authentication cards fit a desktop and scroll naturally on a short mobile 
   for (const path of ["/login", "/register"]) {
     await page.goto(path);
     const panel = await page.locator(".auth-panel").boundingBox();
-    const header = await page.locator(".auth-header").boundingBox();
-    if (!panel || !header) throw new Error("Authentication layout missing");
-    expect(Math.abs(panel.x + panel.width / 2 - 683)).toBeLessThan(2);
+    const column = await page.locator(".auth-experience-main").boundingBox();
+    if (!panel || !column) throw new Error("Authentication layout missing");
     expect(
-      Math.abs(panel.y + panel.height / 2 - (header.height + 768) / 2),
+      Math.abs(panel.x + panel.width / 2 - (column.x + column.width / 2)),
     ).toBeLessThan(2);
+    expect(Math.abs(panel.y + panel.height / 2 - 384)).toBeLessThan(2);
     expect(
       await page.evaluate(() => document.documentElement.scrollHeight),
     ).toBe(768);
@@ -864,6 +1014,47 @@ test("authentication cards fit a desktop and scroll naturally on a short mobile 
   const footer = page.getByRole("link", { name: "Back to sign in" });
   await footer.focus();
   await expect(footer).toBeInViewport({ ratio: 1 });
+});
+
+test("login retains private input controls, error feedback, and homepage navigation", async ({
+  page,
+}) => {
+  await page.emulateMedia({ colorScheme: "light", reducedMotion: "reduce" });
+  await page.goto("/login");
+  const password = page.locator("#account-password");
+  await page
+    .getByLabel("Email address")
+    .fill("unknown-auth-layout@example.test");
+  await password.fill("an intentionally incorrect password");
+  const reveal = page.getByRole("button", { name: "Show password" });
+  await password.press("Tab");
+  await expect(reveal).toBeFocused();
+  expect(
+    await reveal.evaluate((button) => getComputedStyle(button).outlineStyle),
+  ).toBe("solid");
+  await reveal.press("Enter");
+  await expect(password).toHaveAttribute("type", "text");
+  await page.getByRole("button", { name: "Hide password" }).press("Enter");
+  await expect(password).toHaveAttribute("type", "password");
+  let responseStatus = 401;
+  await page.route("**/v1/auth/login", (route) =>
+    route.fulfill({ status: responseStatus, json: {} }),
+  );
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  const feedback = page.locator(".auth-form").getByRole("alert");
+  await expect(feedback).toHaveText("Email or password is incorrect.");
+  responseStatus = 429;
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await expect(feedback).toHaveText("Too many attempts. Try again later.");
+  await page
+    .getByRole("button", { name: "Switch to dark mode" })
+    .press("Enter");
+  await page.reload();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+  await page.getByRole("button", { name: "System appearance" }).press("Enter");
+  await expect(page.locator("html")).not.toHaveAttribute("data-theme");
+  await page.getByRole("link", { name: "Back to homepage" }).click();
+  await expect(page).toHaveURL(/\/$/);
 });
 
 test("slow registration waits for acknowledgement and failure releases the form promptly", async ({
@@ -1133,12 +1324,12 @@ test("uploads private images and restores the multimodal conversation", async ({
 }) => {
   test.setTimeout(75_000);
   let generationPosts = 0;
+  let uploadPosts = 0;
   page.on("request", (request) => {
-    if (
-      request.method() === "POST" &&
-      new URL(request.url()).pathname === "/v1/runs"
-    )
-      generationPosts++;
+    if (request.method() !== "POST") return;
+    const path = new URL(request.url()).pathname;
+    if (path === "/v1/runs") generationPosts++;
+    if (path === "/v1/attachments") uploadPosts++;
   });
   const png = Buffer.from(
     "iVBORw0KGgoAAAANSUhEUgAAACAAAAASCAIAAAC1qksFAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAKElEQVQ4jWM4UBpAU8QwakHpaBAFjKaiA6MZLWC0qDgwWpqW0rbCAQBvCGtuaelbYAAAAABJRU5ErkJggg==",
@@ -1161,7 +1352,7 @@ test("uploads private images and restores the multimodal conversation", async ({
     (
       await page.request.post("/v1/auth/login", {
         headers,
-        data: { email: "streaming@example.test", password },
+        data: { email: "multimodal@example.test", password },
       })
     ).status(),
   ).toBe(200);
@@ -1238,13 +1429,53 @@ test("uploads private images and restores the multimodal conversation", async ({
   await expect(
     page.getByRole("button", { name: "View fixture.png" }),
   ).toBeVisible();
-  await page.getByRole("button", { name: /^Model:/ }).click();
-  await page
-    .getByRole("menuitemradio", { name: "SenseNova 6.9 Flash", exact: true })
-    .click();
+  const pickModel = async (name: string) => {
+    await page.getByRole("button", { name: /^Model:/ }).click();
+    await page.getByRole("menuitemradio", { name, exact: true }).click();
+  };
+  const draft = page.getByRole("textbox", { name: "Message ELFI CHAT" });
+  const send = page.getByRole("button", { name: "Send message" });
+  const attach = composer.getByRole("button", { name: "Attach images" });
+  await draft.fill("Describe the image fixture");
+  await pickModel("SenseNova 6.9 Flash");
+  await expect(attach).toHaveCount(0);
+  await expect(draft).toHaveValue("Describe the image fixture");
+  await expect(send).toBeDisabled();
+  await expect(page.locator(".composer-wrap > .composer-notice")).toHaveText(
+    "Remove the draft images or switch to Flash Lite to send this message.",
+  );
+  await draft.press("Enter");
   await expect(
     page.getByRole("button", { name: "View fixture.png" }),
   ).toBeVisible();
+  const actionRow = composer.locator(".composer-actions");
+  for (const width of [1280, 390, 320]) {
+    await page.setViewportSize({ width, height: 820 });
+    for (const colorScheme of ["light", "dark"] as const) {
+      await page.emulateMedia({ colorScheme });
+      await expect(attach).toHaveCount(0);
+      await expect(send).toBeInViewport({ ratio: 1 });
+      const alignment = await actionRow.evaluate((row) => {
+        const model = row.querySelector(".composer-model-select button");
+        const send = row.querySelector(".send-button");
+        if (!model || !send) throw new Error("Missing composer controls");
+        const modelBounds = model.getBoundingClientRect();
+        const sendBounds = send.getBoundingClientRect();
+        return {
+          leadingGap: modelBounds.left - row.getBoundingClientRect().left,
+          centerDifference:
+            modelBounds.top +
+            modelBounds.height / 2 -
+            (sendBounds.top + sendBounds.height / 2),
+          overflow: row.scrollWidth - row.clientWidth,
+        };
+      });
+      expect(alignment.leadingGap).toBeCloseTo(0, 0);
+      expect(alignment.centerDifference).toBeCloseTo(0, 0);
+      expect(alignment.overflow).toBe(0);
+    }
+  }
+  await page.setViewportSize({ width: 1280, height: 720 });
   await page.screenshot({
     path: "test-results/phase08f/multimodal-composer.png",
   });
@@ -1252,23 +1483,41 @@ test("uploads private images and restores the multimodal conversation", async ({
     path: "test-results/phase08f/multiple-previews.png",
   });
   await page.getByRole("button", { name: "Remove dropped.png" }).click();
-  const draft = page.getByRole("textbox", { name: "Message ELFI CHAT" });
-  await draft.evaluate(
-    (element, bytes) => {
-      const transfer = new DataTransfer();
-      transfer.items.add(
-        new File([new Uint8Array(bytes)], "pasted.png", { type: "image/png" }),
-      );
-      element.dispatchEvent(
-        new ClipboardEvent("paste", {
-          bubbles: true,
-          cancelable: true,
-          clipboardData: transfer,
-        }),
-      );
-    },
-    [...png],
-  );
+  const pasteImage = () =>
+    draft.evaluate(
+      (element, bytes) => {
+        const transfer = new DataTransfer();
+        transfer.items.add(
+          new File([new Uint8Array(bytes)], "pasted.png", {
+            type: "image/png",
+          }),
+        );
+        element.dispatchEvent(
+          new ClipboardEvent("paste", {
+            bubbles: true,
+            cancelable: true,
+            clipboardData: transfer,
+          }),
+        );
+      },
+      [...png],
+    );
+  const uploadCount = uploadPosts;
+  const fileInput = composer.locator('input[type="file"]');
+  await expect(fileInput).toHaveCount(0);
+  await composer.dispatchEvent("dragenter", { dataTransfer });
+  await expect(composer).not.toHaveAttribute("data-image-drag", "");
+  await composer.dispatchEvent("drop", { dataTransfer });
+  await pasteImage();
+  await expect(
+    page.getByRole("button", { name: /View (pasted|dropped)\.png/ }),
+  ).toHaveCount(0);
+  expect(uploadPosts).toBe(uploadCount);
+  await pickModel("SenseNova 6.8 Flash Lite");
+  await expect(attach).toBeEnabled();
+  await expect(fileInput).toBeEnabled();
+  await expect(send).toBeEnabled();
+  await pasteImage();
   await expect(
     page.getByRole("button", { name: "View pasted.png" }),
   ).toBeVisible();
@@ -1304,19 +1553,8 @@ test("uploads private images and restores the multimodal conversation", async ({
   const admission = page.waitForRequest("**/v1/runs");
   await page.getByRole("button", { name: "Send message" }).click();
   expect((await admission).postDataJSON()).toMatchObject({
-    modelId: "sensenova-6.9-flash",
+    modelId: "sensenova-6.8-flash-lite",
   });
-  await page.getByRole("button", { name: /^Model:/ }).click();
-  const preference = page.waitForResponse((response) =>
-    response.url().endsWith("/v1/models/preference"),
-  );
-  await page
-    .getByRole("menuitemradio", {
-      name: "SenseNova 6.8 Flash Lite",
-      exact: true,
-    })
-    .click();
-  expect((await preference).status()).toBe(204);
   await expect(page.getByText("Image fixture received.")).toBeVisible({
     timeout: 45_000,
   });
@@ -1327,7 +1565,7 @@ test("uploads private images and restores the multimodal conversation", async ({
   await expect(
     page
       .locator(".message-assistant")
-      .getByText("SenseNova 6.9 Flash", { exact: true }),
+      .getByText("SenseNova 6.8 Flash Lite", { exact: true }),
   ).toBeVisible();
   await expect(
     page.getByRole("button", { name: "View fixture.png" }),
@@ -1354,6 +1592,69 @@ test("uploads private images and restores the multimodal conversation", async ({
     page.getByRole("button", { name: "View fixture.png" }),
   ).toBeFocused();
   expect(generationPosts).toBe(1);
+
+  await pickModel("SenseNova 6.9 Flash");
+  const followUpText = "Model fixture follow-up";
+  await draft.fill(followUpText);
+  const blockedRun = () =>
+    page.waitForResponse(
+      (response) =>
+        response.request().method() === "POST" &&
+        new URL(response.url()).pathname === "/v1/runs",
+    );
+  const alert = page.locator(".chat-workspace").getByRole("alert");
+  const followUp = blockedRun();
+  await send.click();
+  expect((await followUp).status()).toBe(422);
+  await expect(alert).toContainText(
+    "Switch to Flash Lite to continue with image context, or choose New chat to use this draft in a text-only conversation.",
+  );
+  await expect(draft).toHaveValue(followUpText);
+  const regeneration = blockedRun();
+  await page.getByRole("button", { name: "Regenerate response" }).click();
+  expect((await regeneration).status()).toBe(422);
+  await expect(alert).toContainText(
+    "Switch to Flash Lite to continue with image context.",
+  );
+  await page.getByRole("button", { name: "Edit message" }).click();
+  const edit = page.locator(".message-edit-form");
+  await expect(
+    edit.getByRole("button", { name: "View fixture.png" }),
+  ).toBeVisible();
+  await expect(edit.getByRole("button", { name: "Attach images" })).toHaveCount(
+    0,
+  );
+  await expect(
+    edit.getByRole("button", { name: "Send edited message" }),
+  ).toBeDisabled();
+  await edit.getByRole("button", { name: "Remove fixture.png" }).click();
+  await expect(
+    edit.getByRole("button", { name: "Send edited message" }),
+  ).toBeEnabled();
+  await edit.getByRole("button", { name: "Cancel" }).click();
+  await expect(
+    page.getByRole("button", { name: "View fixture.png" }),
+  ).toBeVisible();
+  expect(generationPosts).toBe(3);
+  await page.getByRole("button", { name: "Open navigation" }).click();
+  await page.getByRole("button", { name: "New chat" }).click();
+  await expect(page).toHaveURL(origin + "/app");
+  await expect(draft).toHaveValue(followUpText);
+  await expect(alert).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: "View fixture.png" }),
+  ).toHaveCount(0);
+  const textOnly = page.waitForRequest("**/v1/runs");
+  await send.click();
+  expect((await textOnly).postDataJSON()).toEqual({
+    modelId: "sensenova-6.9-flash",
+    reasoningEffort: "high",
+    text: followUpText,
+  });
+  await expect(
+    page.getByText("Fixture answer from sensenova-6.9-flash."),
+  ).toBeVisible();
+  expect(generationPosts).toBe(4);
 });
 
 test("switches models without admission, restores preferences and attributes mixed responses", async ({
@@ -1401,7 +1702,13 @@ test("switches models without admission, restores preferences and attributes mix
     .click();
   expect((await saved).status()).toBe(204);
   await expect(draft).toHaveValue("Model fixture follow-up");
-  await expect(page.getByText("Reasoning changed to high.")).toBeVisible();
+  const announcement = page.locator(".composer-wrap > [role='status']");
+  await expect(announcement).toHaveText("Reasoning changed to high.");
+  await expect(announcement).toHaveClass("sr-only");
+  await expect(announcement).toHaveCSS("position", "absolute");
+  await expect(page.locator(".composer-wrap > .composer-notice")).toHaveCount(
+    0,
+  );
   await page.getByRole("button", { name: "Reasoning effort: High" }).click();
   await expect(page.getByRole("menuitemradio")).toHaveCount(4);
   await page.screenshot({ path: "test-results/phase08f/flash-reasoning.png" });

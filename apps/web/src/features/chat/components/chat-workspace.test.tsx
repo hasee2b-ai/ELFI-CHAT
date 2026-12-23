@@ -28,6 +28,55 @@ describe("chat workspace boundary", () => {
     ).toBeNull();
   });
 
+  it("announces automatic reasoning changes without showing a routine composer notice", async () => {
+    const preference = vi.fn().mockRejectedValue(new Error("fixture failure"));
+    const { container } = render(
+      <ChatWorkspace
+        resetVersion={0}
+        service={{ submit: vi.fn() }}
+        models={[
+          {
+            id: "lite",
+            name: "Flash Lite",
+            preview: false,
+            imageInput: true,
+            thinking: {
+              kind: "effort",
+              values: ["medium", "high"],
+              default: "medium",
+            },
+          },
+          {
+            id: "flash",
+            name: "Flash",
+            preview: false,
+            thinking: { kind: "effort", values: ["high"], default: "high" },
+          },
+        ]}
+        onModelPreference={preference}
+      />,
+    );
+    // jsdom does not implement native popovers. Exercise the option's handler directly.
+    const option = screen.getByText("Flash", { exact: true });
+    const menu = option.closest('[role="menu"]');
+    if (!menu) throw new Error("Missing model menu");
+    Object.defineProperty(menu, "hidePopover", { value: vi.fn() });
+    fireEvent.click(option);
+    expect(
+      screen.getByRole("button", { name: "Reasoning effort: High" }),
+    ).toBeTruthy();
+    expect(
+      screen
+        .getByText("Reasoning changed to high.")
+        .classList.contains("sr-only"),
+    ).toBe(true);
+    expect(container.querySelector(".composer-notice")).toBeNull();
+    expect(await screen.findByRole("alert")).toHaveProperty(
+      "textContent",
+      "Model preference could not be saved.",
+    );
+  });
+
   it("renders real service events from an isolated fixture and prevents duplicate submissions", async () => {
     const submit = vi.fn(
       async (_text: string, emit: Parameters<ChatService["submit"]>[1]) => {

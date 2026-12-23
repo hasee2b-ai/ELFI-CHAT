@@ -58,7 +58,8 @@ export function ChatWorkspace({
   const activeAbort = useRef<AbortController | null>(null);
   const [selectedModelId, setSelectedModelId] = useState<string>();
   const preferenceWrite = useRef(Promise.resolve());
-  const [modelFeedback, setModelFeedback] = useState("");
+  const [reasoningAnnouncement, setReasoningAnnouncement] = useState("");
+  const [modelPreferenceError, setModelPreferenceError] = useState("");
   const effectiveModelId = models?.length
     ? models.some((model) => model.id === selectedModelId)
       ? selectedModelId
@@ -85,15 +86,16 @@ export function ChatWorkspace({
     const fallback =
       model.thinking.kind === "effort" ? model.thinking.default : undefined;
     if (!compatible) setPreferredEffort(fallback);
-    setModelFeedback(
+    setReasoningAnnouncement(
       !compatible && fallback ? `Reasoning changed to ${fallback}.` : "",
     );
+    setModelPreferenceError("");
     setSelectedModelId(id);
     if (onModelPreference) {
       preferenceWrite.current = preferenceWrite.current
         .then(() => onModelPreference(id))
         .catch(() => {
-          setModelFeedback("Model preference could not be saved.");
+          setModelPreferenceError("Model preference could not be saved.");
         });
     }
   }
@@ -171,7 +173,9 @@ export function ChatWorkspace({
     if (
       !service ||
       pending.current ||
-      (!edit && !targetId && imageDraft.uploading) ||
+      (!edit &&
+        !targetId &&
+        (imageDraft.uploading || (!imageInput && imageDraft.items.length))) ||
       (edit
         ? !regenerationEnabled ||
           !conversationId ||
@@ -182,16 +186,12 @@ export function ChatWorkspace({
           : !draft.trim())
     )
       return;
+    const text = edit?.text ?? (targetId ? "" : draft);
+    const images = edit?.images ?? (targetId ? [] : imageDraft.images);
+    if (images.length && !imageInput) return;
     pending.current = true;
     onBusyChange?.(true);
     followLatest();
-    const text = edit?.text ?? (targetId ? "" : draft);
-    const images = edit?.images ?? (targetId ? [] : imageDraft.images);
-    if (images.length && !imageInput) {
-      pending.current = false;
-      onBusyChange?.(false);
-      return;
-    }
     const messageId = crypto.randomUUID();
     const assistantId = crypto.randomUUID();
     const startedAt = performance.now();
@@ -562,12 +562,16 @@ export function ChatWorkspace({
         onSubmit={() => {
           void submit();
         }}
-        imageDraft={imageInput ? imageDraft : undefined}
+        imageDraft={
+          models?.some((model) => model.imageInput) ? imageDraft : undefined
+        }
+        imageInput={imageInput}
         available={Boolean(service)}
         models={models}
         selectedModelId={effectiveModelId}
         onModelChange={chooseModel}
-        modelFeedback={modelFeedback}
+        reasoningAnnouncement={reasoningAnnouncement}
+        modelPreferenceError={modelPreferenceError}
         reasoning={
           thinking?.kind === "effort" && reasoningEffort !== undefined
             ? {
@@ -575,7 +579,7 @@ export function ChatWorkspace({
                 value: reasoningEffort,
                 onChange: (effort) => {
                   setPreferredEffort(effort);
-                  setModelFeedback("");
+                  setReasoningAnnouncement("");
                 },
               }
             : undefined

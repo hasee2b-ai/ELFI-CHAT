@@ -9,6 +9,7 @@ const projects = [
       "critical-path.qa.ts",
       "accessibility.qa.ts",
       "workspace-loading.qa.ts",
+      "landing-auth.qa.ts",
     ],
   },
   {

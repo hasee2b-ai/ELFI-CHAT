@@ -79,7 +79,7 @@ export class GenerationEngine {
       parsed.messages.some((message) => message.images?.length) &&
       !this.models.get(parsed.modelId)?.inputModalities.includes("image")
     )
-      throw new GenerationError("UNSUPPORTED_CAPABILITY");
+      throw new GenerationError("IMAGE_INPUT_UNAVAILABLE");
     const key = parseIdempotencyKey(context.idempotencyKey);
     const request = {
       ...parsed,

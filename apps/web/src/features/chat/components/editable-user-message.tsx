@@ -4,6 +4,7 @@ import {
   ImageDraftList,
   ImagePicker,
   ImageThumbnail,
+  retainedImagesNotice,
   useImageDraft,
 } from "./chat-images";
 import type { ChatImage } from "../types";
@@ -34,6 +35,7 @@ export function EditableUserMessage({
   const field = useRef<HTMLTextAreaElement>(null);
   const button = useRef<HTMLButtonElement>(null);
   const submitted = useRef(false);
+  const blockedImages = !imageInput && attachments.items.length > 0;
   useEffect(() => {
     if (editing) field.current?.focus();
   }, [editing]);
@@ -46,7 +48,14 @@ export function EditableUserMessage({
   }
 
   async function send() {
-    if (!onEdit || busy || submitted.current) return;
+    if (
+      !onEdit ||
+      busy ||
+      submitted.current ||
+      blockedImages ||
+      attachments.uploading
+    )
+      return;
     if (
       !draft.trim() ||
       draft.length > 8000 ||
@@ -91,12 +100,11 @@ export function EditableUserMessage({
             onChange={(event) => setDraft(event.target.value)}
           />
         </label>
+        <ImageDraftList draft={attachments} disabled={pending} />
         {imageInput && (
-          <>
-            <ImageDraftList draft={attachments} disabled={pending} />
-            <ImagePicker add={attachments.add} disabled={pending || busy} />
-          </>
+          <ImagePicker add={attachments.add} disabled={pending || busy} />
         )}
+        {blockedImages && <p role="status">{retainedImagesNotice}</p>}
         <p>Sending starts a separate conversation from this message.</p>
         {error && (
           <p role="alert" className="message-error">
@@ -109,7 +117,7 @@ export function EditableUserMessage({
           </button>
           <button
             type="submit"
-            disabled={pending || busy || attachments.uploading}
+            disabled={pending || busy || attachments.uploading || blockedImages}
           >
             {pending ? "Sending…" : "Send edited message"}
           </button>

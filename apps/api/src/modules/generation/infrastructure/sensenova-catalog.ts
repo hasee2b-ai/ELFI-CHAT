@@ -67,7 +67,8 @@ export function createSenseNovaCatalog(
     enableFlash && authenticatedImages && region === "international"
       ? {
           streaming: true,
-          inputModalities: ["text", "image"],
+          // ELFI CHAT rollout restriction pending application-path image verification.
+          inputModalities: ["text"],
           thinking: {
             kind: "effort",
             values: ["none", "low", "high", "max"],
@@ -81,7 +82,9 @@ export function createSenseNovaCatalog(
       id: flash,
       ...models[flash],
       thinking: advanced.thinking,
-      imageInput: true,
+      ...(advanced.inputModalities.includes("image")
+        ? { imageInput: true }
+        : {}),
       liveVerified: false,
     });
   return {

@@ -1,0 +1,245 @@
+@font-face {
+  font-family: "ELFI Auth Jakarta";
+  src: url("/landing/plus-jakarta-sans.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 400 800;
+  font-display: swap;
+}
+@font-face {
+  font-family: "ELFI Auth Inter";
+  src: url("/landing/inter.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 400 700;
+  font-display: swap;
+}
+
+.auth-experience {
+  --auth-paper: light-dark(#fdfbff, #18131f);
+  --auth-ink: light-dark(#241c30, #f7f0ff);
+  --auth-muted: light-dark(#62576d, #c6b9d3);
+  --auth-line: light-dark(#9587a3, #857596);
+  --auth-accent: light-dark(#7132d5, #c7aaff);
+  --auth-action: light-dark(#7c3aed, #c7aaff);
+  --auth-action-ink: light-dark(#fff, #251139);
+  --auth-error: light-dark(#9b253c, #ffadb7);
+  --auth-title: "ELFI Auth Jakarta", var(--font-ui);
+  min-height: 100dvh;
+  display: grid;
+  grid-template-columns: minmax(0, 45%) minmax(0, 1fr);
+  gap: 1rem;
+  padding: 1rem;
+  background: var(--auth-paper);
+  color: var(--auth-ink);
+  font-family: "ELFI Auth Inter", var(--font-ui);
+}
+.auth-illustration {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  align-items: flex-start;
+  padding: clamp(1.5rem, 4vw, 4.25rem);
+  border-radius: 1.15rem;
+  color: #fff;
+  background:
+    radial-gradient(
+      ellipse at 100% 0%,
+      light-dark(#f8bda7, #a06c80),
+      transparent 50%
+    ),
+    radial-gradient(
+      ellipse at 90% 42%,
+      light-dark(#a78bfa, #6843a8),
+      transparent 66%
+    ),
+    linear-gradient(
+      154deg,
+      light-dark(#4c277f, #311c52) 16%,
+      light-dark(#6330a5, #3b1d64) 48%,
+      #261442 100%
+    );
+}
+.auth-illustration .brand {
+  color: inherit;
+}
+.auth-illustration .brand-mark-accent {
+  stroke: #f8bda7;
+}
+.auth-illustration-copy p {
+  margin: 0 0 1rem;
+  font: 800 clamp(2.8rem, 5.25vw, 6rem)/1.02 var(--auth-title);
+  letter-spacing: -0.068em;
+  word-spacing: 0.1em;
+}
+.auth-illustration-copy span {
+  color: #f5ebff;
+  font-size: clamp(0.96rem, 1.3vw, 1.15rem);
+}
+.auth-experience-main {
+  display: grid;
+  grid-template-rows: auto 1fr auto;
+  min-width: 0;
+}
+.auth-experience-main::after {
+  content: "";
+  min-height: 44px;
+}
+.auth-experience-nav {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.65rem;
+  padding-inline: clamp(0.5rem, 3vw, 2rem);
+}
+.auth-home-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.55rem;
+  min-height: 44px;
+  color: var(--auth-muted);
+  font-size: 0.875rem;
+}
+.auth-home-link:hover {
+  color: var(--auth-accent);
+}
+.auth-experience-nav .theme-toggle {
+  color: var(--auth-ink);
+}
+.auth-experience-nav .theme-toggle:hover {
+  background: light-dark(#f0e8ff, #322441);
+}
+.auth-experience .auth-content {
+  padding: 1rem clamp(0.5rem, 4vw, 2rem);
+}
+.auth-experience .auth-panel {
+  width: min(100%, 396px);
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+.auth-experience .auth-panel h1 {
+  color: var(--auth-ink);
+  font: 800 clamp(2rem, 3.4vw, 3.15rem)/1.08 var(--auth-title);
+  letter-spacing: -0.061em;
+  word-spacing: 0.07em;
+}
+.auth-experience .auth-description {
+  margin: 0.6rem 0 1.5rem;
+  color: var(--auth-muted);
+}
+.auth-experience .auth-form label {
+  color: var(--auth-ink);
+  font-size: 0.88rem;
+  margin-top: 0.45rem;
+}
+.auth-experience .auth-form input {
+  min-height: 48px;
+  border-color: var(--auth-line);
+  border-radius: 0.55rem;
+  background: light-dark(#fff, #211929);
+  color: var(--auth-ink);
+  font-size: 1rem;
+}
+.auth-experience .auth-password-row {
+  position: relative;
+  display: block;
+}
+.auth-experience .auth-password-row input {
+  padding-inline-end: 4.35rem;
+}
+.auth-experience .auth-text-button {
+  position: absolute;
+  inset: 2px 3px auto auto;
+  min-width: 58px;
+  color: var(--auth-accent);
+  font-size: 0.82rem;
+  font-weight: 650;
+}
+.auth-experience .auth-text-button:hover {
+  background: light-dark(#f0e8ff, #322441);
+}
+.auth-experience :is(.auth-field-note, .auth-notice) {
+  color: var(--auth-muted);
+}
+.auth-experience .auth-field-note {
+  font-size: 0.81rem;
+}
+.auth-experience .auth-error {
+  margin-block: 0.5rem 0;
+  padding: 0.55rem 0.7rem;
+  border-radius: 0.45rem;
+  color: var(--auth-error);
+  background: light-dark(#fbe8ed, #39212f);
+}
+.auth-experience .auth-primary {
+  margin-top: 0.85rem;
+  min-height: 48px;
+  border-radius: 0.55rem;
+  background: var(--auth-action);
+  color: var(--auth-action-ink);
+  transition: background-color 150ms ease;
+}
+.auth-experience .auth-primary:hover:not(:disabled) {
+  background: light-dark(#6727d0, #d7beff);
+}
+.auth-experience .auth-footer {
+  padding: 0;
+  border: 0;
+  margin-top: 0.55rem;
+}
+.auth-experience .auth-footer a {
+  color: var(--auth-accent);
+  font-size: 0.9rem;
+  text-underline-offset: 0.2em;
+}
+.auth-experience .system-appearance {
+  display: block;
+  margin: 0.55rem auto 0;
+  min-height: 44px;
+  background: transparent;
+  color: var(--auth-muted);
+  font-size: 0.81rem;
+}
+.auth-experience .system-appearance:hover {
+  color: var(--auth-accent);
+}
+.auth-experience :is(a, button, input):focus-visible {
+  outline: 2px solid var(--auth-accent);
+  outline-offset: 2px;
+}
+@media (701px <= width <= 900px) {
+  .auth-illustration-copy p {
+    font-size: clamp(2.2rem, 5vw, 2.65rem);
+  }
+}
+@media (max-width: 700px) {
+  .auth-experience {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto 1fr;
+    gap: 0.4rem;
+    padding: max(0.75rem, env(safe-area-inset-top))
+      max(0.75rem, env(safe-area-inset-right))
+      max(0.75rem, env(safe-area-inset-bottom))
+      max(0.75rem, env(safe-area-inset-left));
+  }
+  .auth-illustration {
+    padding: 0.85rem 1rem;
+    border-radius: 0.75rem;
+  }
+  .auth-illustration-copy {
+    display: none;
+  }
+  .auth-experience-main::after {
+    display: none;
+  }
+  .auth-experience .auth-content {
+    padding-block: clamp(1.35rem, 7vh, 4rem) 1rem;
+  }
+  .auth-experience .auth-panel {
+    margin: 0 auto;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .auth-experience .auth-primary {
+    transition: none;
+  }
+}

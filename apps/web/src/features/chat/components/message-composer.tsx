@@ -4,7 +4,11 @@ import { useEffect, useRef, useState } from "react";
 import type { ChangeEvent, KeyboardEvent } from "react";
 import type { ChatModel } from "../types";
 import type { ReasoningEffort } from "../reasoning";
-import { ImageDraftList, ImagePicker } from "./chat-images";
+import {
+  ImageDraftList,
+  ImagePicker,
+  retainedImagesNotice,
+} from "./chat-images";
 import type { useImageDraft } from "./chat-images";
 import { ReasoningSelector } from "./reasoning-selector";
 import { ComposerMenu } from "./composer-menu";
@@ -12,6 +16,7 @@ import { ComposerMenu } from "./composer-menu";
 interface MessageComposerProps {
   value: string;
   imageDraft?: ReturnType<typeof useImageDraft>;
+  imageInput?: boolean;
   onChange: (value: string) => void;
   onSubmit: () => void;
   available: boolean;
@@ -20,7 +25,8 @@ interface MessageComposerProps {
   models?: readonly ChatModel[];
   selectedModelId?: string;
   onModelChange?: (id: string) => void;
-  modelFeedback?: string;
+  reasoningAnnouncement?: string;
+  modelPreferenceError?: string;
   reasoning?: {
     values: readonly ReasoningEffort[];
     value: ReasoningEffort;
@@ -39,6 +45,7 @@ export function canSubmit(
 export function MessageComposer({
   value,
   imageDraft,
+  imageInput = true,
   onChange,
   onSubmit,
   available,
@@ -47,19 +54,27 @@ export function MessageComposer({
   models,
   selectedModelId,
   onModelChange,
-  modelFeedback,
+  reasoningAnnouncement,
+  modelPreferenceError,
   reasoning,
 }: MessageComposerProps) {
   const dragDepth = useRef(0);
   const [dragging, setDragging] = useState(false);
   const textarea = useRef<HTMLTextAreaElement>(null);
-  const ready = canSubmit(value, available, busy) && !imageDraft?.uploading;
+  const canAttach = Boolean(imageDraft && imageInput && available && !busy);
+  const blockedImages = !imageInput && Boolean(imageDraft?.items.length);
+  const ready =
+    canSubmit(value, available, busy) &&
+    !imageDraft?.uploading &&
+    !blockedImages;
 
   const notice = !available
     ? "AI responses aren't available yet. Your draft stays here."
-    : imageDraft?.items.length && !value.trim()
-      ? "Add a text prompt to send your images."
-      : "";
+    : blockedImages
+      ? retainedImagesNotice
+      : imageDraft?.items.length && !value.trim()
+        ? "Add a text prompt to send your images."
+        : "";
 
   useEffect(() => {
     if (textarea.current) resize(textarea.current);
@@ -90,10 +105,11 @@ export function MessageComposer({
     <div className="composer-wrap">
       <div
         className="composer"
-        data-image-drag={dragging && imageDraft && !busy ? "" : undefined}
+        data-image-drag={dragging && canAttach ? "" : undefined}
         onDragEnter={(event) => {
           if (!event.dataTransfer.types.includes("Files")) return;
           event.preventDefault();
+          if (!canAttach) return;
           dragDepth.current++;
           setDragging(true);
         }}
@@ -104,14 +120,14 @@ export function MessageComposer({
         onDragOver={(event) => {
           if (!event.dataTransfer.types.includes("Files")) return;
           event.preventDefault();
-          event.dataTransfer.dropEffect = imageDraft && !busy ? "copy" : "none";
+          event.dataTransfer.dropEffect = canAttach ? "copy" : "none";
         }}
         onDrop={(event) => {
           dragDepth.current = 0;
           setDragging(false);
           if (!event.dataTransfer.files.length) return;
           event.preventDefault();
-          if (!busy) imageDraft?.add(Array.from(event.dataTransfer.files));
+          if (canAttach) imageDraft?.add(Array.from(event.dataTransfer.files));
         }}
       >
         {imageDraft && <ImageDraftList draft={imageDraft} disabled={busy} />}
@@ -126,7 +142,7 @@ export function MessageComposer({
           onChange={handleChange}
           onKeyDown={handleKey}
           onPaste={(event) => {
-            if (!imageDraft || busy) return;
+            if (!canAttach || !imageDraft) return;
             const files = Array.from(event.clipboardData.items)
               .filter((item) => item.kind === "file")
               .flatMap((item) => {
@@ -144,8 +160,8 @@ export function MessageComposer({
           }
         />
         <div className="composer-actions">
-          {imageDraft && (
-            <ImagePicker add={imageDraft.add} disabled={!available || busy} />
+          {imageDraft && imageInput && (
+            <ImagePicker add={imageDraft.add} disabled={!canAttach} />
           )}
           {models && models.length === 1 && (
             <span
@@ -220,9 +236,12 @@ export function MessageComposer({
           )}
         </div>
       </div>
-      {modelFeedback && (
-        <p className="composer-notice" role="status">
-          {modelFeedback}
+      <span className="sr-only" role="status">
+        {reasoningAnnouncement}
+      </span>
+      {modelPreferenceError && (
+        <p className="composer-notice" role="alert">
+          {modelPreferenceError}
         </p>
       )}
       {notice && (

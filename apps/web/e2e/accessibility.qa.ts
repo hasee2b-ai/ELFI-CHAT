@@ -35,8 +35,14 @@ test("checks authentication and keyboard-operated workspace surfaces for WCAG vi
   await page.setViewportSize({ width: 1366, height: 768 });
   await page.goto("/register");
   await scan(page, "registration");
+  await page.emulateMedia({ colorScheme: "dark" });
+  await scan(page, "registration dark");
+  await page.emulateMedia({ colorScheme: "light" });
   await page.goto("/login");
   await scan(page, "login");
+  await page.emulateMedia({ colorScheme: "dark" });
+  await scan(page, "login dark");
+  await page.emulateMedia({ colorScheme: "light" });
   await page.getByLabel("Email").fill("management@example.test");
   await page
     .getByLabel("Password", { exact: true })

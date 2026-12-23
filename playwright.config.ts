@@ -15,6 +15,10 @@ export default defineConfig({
     url: "http://localhost:3002",
     reuseExistingServer: false,
     timeout: 60_000,
-    env: { NEXT_PUBLIC_ELFI_LOCAL_INFERENCE: "false", ELFI_AUTH_WEB: "false" },
+    env: {
+      NEXT_PUBLIC_ELFI_LOCAL_INFERENCE: "false",
+      ELFI_AUTH_WEB: "false",
+      ELFI_TEST_WORKSPACE_PREVIEW: "true",
+    },
   },
 });

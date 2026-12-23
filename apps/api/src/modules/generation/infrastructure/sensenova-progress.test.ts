@@ -60,7 +60,15 @@ function setup(
       "international",
       fetcher,
     ),
-    catalog,
+    {
+      get(id) {
+        const capability = catalog.get(id);
+        // Keep exercising the dormant multimodal transport with a fixture grant.
+        return capability && id === flash && image
+          ? { ...capability, inputModalities: ["text", "image"] }
+          : capability;
+      },
+    },
     new LocalAdmission(limits),
     limits,
     {

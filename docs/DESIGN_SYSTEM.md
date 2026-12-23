@@ -1,5 +1,11 @@
 # ELFI CHAT design system
 
+The sign-in and registration routes share a split-screen layout. The atmospheric panel carries the ELFI wordmark and folds into a compact brand strip at 700px and below. The form uses existing local Plus Jakarta Sans and Inter assets, a 396px content limit, native email and password inputs, the shared appearance toggle, and a separate System reset action. The violet form tokens are scoped to these routes.
+
+The public model cards use paired sculptural imagery with equal-height content areas. Editorial workspace illustrations keep the app’s copper and warm-neutral colors inside the landing palette. Local demos use native grouped radio inputs, visible selection and focus, and motion that respects reduced-motion preferences. See the [Phase 10.1 visual refinement record](PHASE10_1_LANDING_PAGE.md#owner-authorized-visual-refinement).
+
+The public landing page uses scoped warm-white, violet, lavender, and peach tokens, with matching dark colors. Self-hosted Plus Jakarta Sans and Inter are limited to the public route. The workspace keeps its accepted warm-neutral and copper identity. See the [landing page design record](PHASE10_1_LANDING_PAGE.md) for visuals and asset provenance.
+
 Account forms reuse the geometric mark, theme toggle, warm neutral surfaces, copper focus accent and editorial typography. Private conversations retain the existing workspace shell.
 
 ## Identity and typography

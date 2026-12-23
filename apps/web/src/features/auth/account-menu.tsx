@@ -48,22 +48,30 @@ export function AccountMenu({
         className="account-trigger"
         type="button"
         aria-label="Account options"
+        aria-describedby={`${id}-email`}
         aria-expanded={open}
         aria-controls={id}
+        title={email}
         onClick={() => setOpen((current) => !current)}
       >
+        <span className="account-avatar" aria-hidden="true">
+          {Array.from(email)[0]?.toUpperCase()}
+        </span>
+        <span className="account-trigger-email" id={`${id}-email`}>
+          {email}
+        </span>
         <svg
-          width="20"
-          height="20"
-          viewBox="0 0 24 24"
+          className="account-chevron"
+          width="14"
+          height="14"
+          viewBox="0 0 16 16"
           fill="none"
           stroke="currentColor"
           strokeWidth="1.6"
           strokeLinecap="round"
           aria-hidden="true"
         >
-          <circle cx="12" cy="8" r="3.25" />
-          <path d="M5.5 19a6.5 6.5 0 0 1 13 0" />
+          <path d="m4 6 4 4 4-4" />
         </svg>
       </button>
       <div id={id} className="account-dropdown" hidden={!open}>

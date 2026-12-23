@@ -1,5 +1,7 @@
 # ELFI CHAT architecture
 
+The public Next.js root renders the marketing page from static content and local media. The account-enabled composition reads only the existing public registration availability flag to decide the CTA. Account sessions and private data remain behind `/app` and the existing relay. The protected-local composition still mounts its isolated workspace at `/`. The standalone workspace preview route is explicitly gated for the browser fixture and excluded from indexing. See the [Phase 10.1 routing record](PHASE10_1_LANDING_PAGE.md).
+
 The Phase 10 QA compositions start the built API and web code against disposable databases with a deterministic provider. The restore drill then uses a fresh executor on restored synthetic data. See [local verification and deployment boundaries](PHASE10_QUALITY_ASSURANCE.md).
 
 Phase 09 places credential throttling behind the existing authentication boundary, with PostgreSQL as the shared counter authority. The authenticated data pool, bounded health pool, and dedicated executor connection have separate roles. Generation remains a single active executor per authenticated realm. See [the Phase 09 audit](PHASE09_SECURITY_SCALABILITY.md) and [ADR 0010](adr/0010-durable-auth-throttle.md).

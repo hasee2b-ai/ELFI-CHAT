@@ -5,6 +5,8 @@ import { useEffect, useId, useRef, useState } from "react";
 import type { ChatImage } from "../types";
 
 const maxBytes = 5 * 1024 * 1024;
+export const retainedImagesNotice =
+  "Remove the draft images or switch to Flash Lite to send this message.";
 const path = (id: string) => `/v1/attachments/${id}`;
 async function imageRequest(url: string, init: RequestInit) {
   const response = await fetch(url, {
@@ -170,10 +172,11 @@ export function ImagePicker({
         ref={input}
         type="file"
         hidden
+        disabled={disabled}
         multiple
         accept="image/png,image/jpeg"
         onChange={(event) => {
-          add(Array.from(event.currentTarget.files ?? []));
+          if (!disabled) add(Array.from(event.currentTarget.files ?? []));
           event.currentTarget.value = "";
         }}
       />

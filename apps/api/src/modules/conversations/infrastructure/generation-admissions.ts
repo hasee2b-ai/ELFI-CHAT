@@ -1,16 +1,18 @@
 import type { Prisma } from "../../../generated/prisma/index.js";
+import { localGenerationLimits } from "../../generation/application/local-resource-policy.js";
 
 export function rollingAdmissions(
   db: Pick<Prisma.TransactionClient, "$queryRaw">,
   ownerId: string,
   after: Date,
+  limit = localGenerationLimits.maxRequestsPerWindow,
 ) {
   return db.$queryRaw<{ acceptedAt: Date }[]>`
     SELECT "acceptedAt" FROM (
       SELECT "acceptedAt" FROM "GenerationRun" WHERE "ownerId" = ${ownerId}::uuid AND "acceptedAt" > ${after}
       UNION ALL
       SELECT "acceptedAt" FROM "DeletedGenerationAdmission" WHERE "ownerId" = ${ownerId}::uuid AND "acceptedAt" > ${after}
-    ) AS admissions ORDER BY "acceptedAt" LIMIT 10
+    ) AS admissions ORDER BY "acceptedAt" DESC LIMIT ${limit}
   `;
 }
 

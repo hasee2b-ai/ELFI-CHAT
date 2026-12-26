@@ -57,7 +57,7 @@ $env:ELFI_AUTH_PAID_INFERENCE = "true"
 node apps/api/scripts/start-auth-pilot.mjs --start
 ```
 
-Stop the previous authenticated API process before `--start`, which binds port 4000 on loopback. Keep the existing account frontend on `http://127.0.0.1:3000`. The global ceiling is five durable generation admissions per UTC day, with one authenticated run at a time and the existing per-account rolling limit. Rejected submissions preserve the draft. To close the pilot, stop its process and restart the ordinary authenticated API with registration and paid inference off.
+Stop the previous authenticated API process before `--start`, which binds port 4000 on loopback. Keep the existing account frontend on `http://127.0.0.1:3000`. The default ceilings are five admissions per UTC day globally and ten per rolling hour per account. The approved Windows pilot disables both ceilings through the Phase 11A setting below. One authenticated run can execute at a time. Rejected submissions preserve the draft. To close the pilot, stop its process and restart the ordinary authenticated API with registration and paid inference off.
 
 Sign in from the account login page, select a reasoning effort, and submit one short message. Refresh after completion and reopen the saved conversation from the sidebar. Sign out and verify the private workspace redirects to login. Use a separate existing non-entitled account to verify that the pilot conversation is absent and Send is unavailable.
 
@@ -73,11 +73,28 @@ The ordinary authenticated startup keeps registration and paid inference off. Th
 
 The approved loopback development pilot may set `ELFI_AUTH_PILOT_NO_DAILY_LIMIT=true` in its launch shell. This flag is accepted only through the restricted launcher with development mode, the loopback listener and origin, registration disabled, and an existing approved principal. The launcher reports a null daily ceiling, today's recorded admissions, and rolling usage. The original five-admission daily ceiling remains the launcher default when the flag is unset or false. Normal authenticated execution continues to require a positive configured daily ceiling and rejects the development override.
 
-The override changes only daily enforcement. Both models share the same durable ledger and the existing 10-admission rolling-hour limit and single-generation guard. Failed admitted runs and deleted conversations still count. Provider limits, idempotency, entitlements, image bounds, timeouts and the 2000-token cap remain in force.
+## Phase 11A pilot admission override
 
-The launcher defaults to Flash-Lite alone. For an explicitly approved live Flash smoke test, set ELFI_AUTH_FLASH_69=true alongside ELFI_AUTH_PAID_INFERENCE=true in the existing restricted pilot shell before running start-auth-pilot.mjs --start. Confirm the launcher lists both models and there is an admission remaining. Select Flash and Instant in a fresh conversation and submit one short text prompt. Stop on failure. A follow-up synthetic image test requires separate live authorization and another admission. Clear ELFI_AUTH_FLASH_69 or set it false and restart to withdraw Flash without removing Flash-Lite or old attribution.
+Set the owner-approved quota mode and output budgets in the launch shell before calling the existing Windows host launcher:
 
-The shared generation policy is 60 seconds of validated upstream inactivity and 120 seconds overall for both models and all reasoning levels. It applies to text, new images, follow-ups, regeneration and edit-and-resend. The launcher reports the applied policy. The Next.js relay timeout is 150 seconds. Both models keep the 2,000-token cap. A larger Flash reasoning budget requires separate approval and evidence of truncation. Existing input, image and memory limits remain in force.
+```powershell
+$env:ELFI_AUTH_PILOT_NO_ADMISSION_LIMITS = "true"
+$env:ELFI_AUTH_FLASH_OUTPUT_TOKENS = "2000"
+$env:ELFI_AUTH_FLASH_STANDARD_OUTPUT_TOKENS = "4096"
+$env:ELFI_AUTH_FLASH_HIGH_MAX_OUTPUT_TOKENS = "8192"
+$env:ELFI_AUTH_FLASH_LITE_OUTPUT_TOKENS = "2000"
+$env:ELFI_AUTH_FLASH_LITE_STANDARD_OUTPUT_TOKENS = "2000"
+$env:ELFI_AUTH_FLASH_LITE_HIGH_MAX_OUTPUT_TOKENS = "2000"
+& ".\test-results\restore-pilot-host.ps1"
+```
+
+This mode disables both admission checks only for the authenticated development pilot at `http://127.0.0.1:3000`, with registration closed and a single approved principal. The launcher reports both ceilings as null and continues reporting recorded UTC-day admissions. The legacy daily-only override is still supported. Set both override flags to false before starting a capped pilot directly through `apps/api/scripts/start-auth-pilot.mjs`. Previously recorded work still counts when ceilings are restored.
+
+Both models share the durable ledger. Failed admitted runs and deleted conversations still count. Usage records, idempotency, concurrency, provider limits, entitlements, image bounds and deadlines remain in force. In the approved pilot, Flash uses 4,096 tokens for Instant and Low and 8,192 for High and Max. Flash Lite stays at 2,000 for all efforts.
+
+The launcher defaults to Flash-Lite alone. For an explicitly approved live Flash smoke test, set ELFI_AUTH_FLASH_69=true alongside ELFI_AUTH_PAID_INFERENCE=true in the existing restricted pilot shell before running start-auth-pilot.mjs --start. Confirm the launcher lists both models and there is an admission remaining. Select Flash and Instant in a fresh conversation and submit one short text prompt. Stop on failure. Flash is currently text-only in ELFI CHAT. Any separately authorized image test must use Flash Lite. Clear ELFI_AUTH_FLASH_69 or set it false and restart to withdraw Flash without removing Flash-Lite or old attribution.
+
+The shared generation policy is 60 seconds of validated upstream inactivity and 120 seconds overall for all supported request shapes and reasoning levels. The Next.js relay timeout is 150 seconds. The pilot launcher reports the effective rolling ceiling and both output tiers for each model. When rolling enforcement is active, `ELFI_AUTH_ROLLING_CEILING` permits 1–10. The [higher Flash settings](PHASE11A_PRODUCTION_POLICIES.md#model-and-reasoning-budget-review) are authorized for the existing loopback pilot only. The runtime defaults elsewhere are 2,000 tokens per tier. The launcher disallows `NODE_ENV=production`. Existing input, image and memory limits remain in force.
 
 ### Comparing application and provider timing
 

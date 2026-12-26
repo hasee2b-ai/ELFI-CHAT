@@ -20,6 +20,11 @@ export function isSenseNovaRegion(value: string): value is SenseNovaRegion {
 }
 const maxFrameBytes = 64_000;
 
+export interface SenseNovaOutputBudget {
+  readonly standard: number;
+  readonly highMax: number;
+}
+
 export class SenseNovaAdapter implements AIProvider {
   readonly id = "sensenova";
 
@@ -28,6 +33,9 @@ export class SenseNovaAdapter implements AIProvider {
     private readonly modelIds: string | readonly string[],
     private readonly region: SenseNovaRegion,
     private readonly fetcher: typeof fetch = fetch,
+    private readonly outputTokens?: Readonly<
+      Record<typeof flash | typeof flashLite, SenseNovaOutputBudget>
+    >,
   ) {}
 
   async *stream(
@@ -47,6 +55,11 @@ export class SenseNovaAdapter implements AIProvider {
       (advanced && effort === "medium")
     )
       throw new GenerationError("UNSUPPORTED_CAPABILITY");
+    const budget = this.outputTokens?.[model];
+    const maxTokens =
+      (effort === "high" || effort === "max"
+        ? budget?.highMax
+        : budget?.standard) ?? localOutputTokenLimit;
     const report = input.reportDiagnostic;
     const invalid = (stage: ProviderFailureStage): never => {
       report?.({ type: "failure", stage });
@@ -73,7 +86,7 @@ export class SenseNovaAdapter implements AIProvider {
           };
         }),
         stream: true,
-        max_tokens: localOutputTokenLimit,
+        max_tokens: maxTokens,
         ...(effort === undefined
           ? {}
           : advanced || effort === "none"

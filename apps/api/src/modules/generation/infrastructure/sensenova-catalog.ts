@@ -8,6 +8,8 @@ import type { SenseNovaRegion } from "./sensenova-adapter.js";
 
 export const flashLite = "sensenova-6.8-flash-lite";
 export const flash = "sensenova-6.9-flash";
+// The owner-supplied international chat API specification documents this range.
+export const internationalFlashMaxOutputTokens = 393_216;
 export type DocumentedSenseNovaModel = typeof flashLite;
 
 const models = {

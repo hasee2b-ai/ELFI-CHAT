@@ -43,4 +43,6 @@ WCAG 2.2 AA; no horizontal scroll at 320px; keyboard and reduced-motion support.
 
 ## Open product decisions
 
+The owner selected Vercel Hobby and prefers Neon Free for initial deployment, subject to plan eligibility, infrastructure compatibility, and safe operational limits. Public enrollment and paid inference require separately reviewed activation. The [Phase 11A policy record](PHASE11A_PRODUCTION_POLICIES.md) proposes initial ceilings and a recent-turn context window for Phase 11B. These proposals do not alter stored conversation history or current pilot access.
+
 Authentication method and deployment region/provider need approval before implementation. Retention period, deletion policy, budget per user, and whether to retain provider reasoning need policy decisions. Default: do not store or display reasoning; store final answer only.

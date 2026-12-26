@@ -38,6 +38,8 @@ Per-user quotas plus per-IP admission limits, maximum concurrent runs, token/out
 
 ## Release checks
 
+The [Phase 11A policy record](PHASE11A_PRODUCTION_POLICIES.md) catalogs temporary development switches and required production safeguards. Server-side rolling and output caps can be tightened within approved maxima. Production startup still rejects public enrollment and paid inference. The protected-local and pilot-only override paths stay closed in production.
+
 Threat-model auth, IDOR, XSS, CSRF, rate bypass, prompt-content logging, stream disconnects, and quota races. Security tests are required before production. No live provider calls in CI by default.
 
 ## Phase 08E image boundaries
@@ -48,4 +50,4 @@ Upload handling decodes and re-encodes static JPEG and PNG using bounded Sharp/l
 
 Phase 08E.1 enables 6.9 Flash only with ELFI_AUTH_FLASH_69=true in the documented restricted pilot launcher. Standard authenticated startup and the protected-local composition cannot enroll the secondary model. No account entitlements or admission limits change. Preferences are owner-scoped and require CSRF validation. The application does not fall back to a different model after provider dispatch and never runs a provider-returned tool call.
 
-The explicit development-only `ELFI_AUTH_PILOT_NO_DAILY_LIMIT` setting is validated by the restricted loopback launcher and authenticated composition. It does not affect the durable rolling ledger, shared generation concurrency or provider quota handling. Production cannot use this override. Neither client requests nor account preferences can set it.
+The restricted loopback launcher and authenticated composition validate `ELFI_AUTH_PILOT_NO_ADMISSION_LIMITS` for the approved development account. It disables daily and rolling-hour enforcement while the durable ledger, usage records, idempotency, generation concurrency, and provider quota handling remain in force. The legacy `ELFI_AUTH_PILOT_NO_DAILY_LIMIT` mode disables daily enforcement alone. Production startup rejects either override. Neither client requests nor account preferences can set them.

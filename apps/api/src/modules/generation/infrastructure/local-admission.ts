@@ -17,6 +17,7 @@ export class LocalAdmission implements RunAdmission {
   constructor(
     private readonly limits: GenerationLimits,
     private readonly now: () => number = () => performance.now(),
+    private readonly enforceRollingQuota = true,
   ) {}
 
   get activeCount(): number {
@@ -41,11 +42,14 @@ export class LocalAdmission implements RunAdmission {
     }
     if (this.active >= this.limits.maxConcurrent)
       throw new GenerationError("CONCURRENCY_LIMIT");
-    const requests = this.quotas.get(principal) ?? [];
-    const oldest = requests[0]?.at;
+    const requests = this.enforceRollingQuota
+      ? (this.quotas.get(principal) ?? [])
+      : undefined;
+    const oldest = requests?.[0]?.at;
     if (
-      requests.length >= this.limits.maxRequestsPerWindow &&
-      oldest !== undefined
+      requests &&
+      oldest !== undefined &&
+      requests.length >= this.limits.maxRequestsPerWindow
     )
       throw new GenerationError(
         "QUOTA_EXCEEDED",
@@ -53,7 +57,8 @@ export class LocalAdmission implements RunAdmission {
       );
     if (
       this.entries.size >= this.limits.maxEntries ||
-      (!this.quotas.has(principal) &&
+      (requests &&
+        !this.quotas.has(principal) &&
         this.quotas.size >= this.limits.maxEntries)
     ) {
       throw new GenerationError("CAPACITY_EXCEEDED");
@@ -65,8 +70,10 @@ export class LocalAdmission implements RunAdmission {
     };
     this.entries.set(scope, entry);
     const charge = { at: now };
-    requests.push(charge);
-    this.quotas.set(principal, requests);
+    if (requests) {
+      requests.push(charge);
+      this.quotas.set(principal, requests);
+    }
     this.active++;
     let released = false;
     return (accepted = true) => {

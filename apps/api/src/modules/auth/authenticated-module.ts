@@ -11,8 +11,12 @@ import type {
   ModelCatalog,
   PublicModel,
 } from "../generation/application/contracts.js";
+import type { GenerationLimits } from "../generation/application/validation.js";
 import { Authentication } from "./application/authentication.js";
-import { authSettings } from "./infrastructure/auth-config.js";
+import {
+  authSettings,
+  pilotQuotaOverrides,
+} from "./infrastructure/auth-config.js";
 import { AuthenticatedGeneration } from "./infrastructure/authenticated-generation.js";
 import { PasswordHasher } from "./infrastructure/password-hasher.js";
 import { PrismaAuthRepository } from "./infrastructure/prisma-auth-repository.js";
@@ -29,6 +33,8 @@ export interface ExecutionSettings {
   publicModel: PublicModel;
   publicModels?: readonly PublicModel[];
   dailyLimit: number | null;
+  disableRollingQuota?: boolean;
+  limits?: GenerationLimits;
   allowedPrincipalId?: string;
 }
 
@@ -41,16 +47,22 @@ export class AuthenticatedModule {
     blockedPasswords?: ReadonlySet<string>,
   ): Promise<DynamicModule> {
     const { secure, registration } = authSettings(environment, values);
+    const overrides = pilotQuotaOverrides(
+      values,
+      Boolean(execution?.allowedPrincipalId),
+    );
     if (
-      execution?.dailyLimit === null &&
+      (execution?.dailyLimit === null || execution?.disableRollingQuota) &&
       (environment.nodeEnv !== "development" ||
         secure ||
         registration ||
-        !execution.allowedPrincipalId ||
-        values.ELFI_AUTH_PILOT_NO_DAILY_LIMIT !== "true")
+        environment.webOrigin !== "http://127.0.0.1:3000" ||
+        !execution?.allowedPrincipalId ||
+        !overrides.disableDailyQuota ||
+        (execution.disableRollingQuota && !overrides.disableRollingQuota))
     )
       throw new Error(
-        "The daily override requires a restricted loopback development account",
+        "Generation quota overrides require a restricted loopback development account",
       );
     const client = new PrismaClient({
       adapter: new PrismaPg({
@@ -72,6 +84,8 @@ export class AuthenticatedModule {
         execution.catalog,
         execution.dailyLimit,
         execution.allowedPrincipalId,
+        execution.limits,
+        execution.disableRollingQuota,
       );
     const hasher = new PasswordHasher();
     let dummyHash: string;

@@ -86,11 +86,11 @@ Platform and region decisions, secrets, rollout, rollback, restore drill, and op
 The owner selected Vercel Hobby as the initial target, subject to technical compatibility and the plan's eligibility and usage limits. The deployment sequence is:
 
 - **11A — Temporary development restrictions and production resource policies.** Review hourly and daily admission limits, pilot overrides, output-token caps, concurrency, pilot account entitlements, enrollment restrictions, development flags, and loopback-only execution. Retain security, abuse prevention, and provider cost protections when defining approved production limits.
-- **11B — Vercel compatibility and deployment readiness.** Assess Next.js monorepo deployment, NestJS hosting, the persistent generation executor and recovery, the secure authentication relay, SSE streaming and function deadlines, image upload payload limits, environment variables and secrets, and Hobby-plan eligibility and usage limits. Verify supported deployment boundaries before choosing the service topology.
+- **11B — Vercel compatibility and deployment readiness.** Assess Next.js monorepo deployment, NestJS hosting, the persistent generation executor and recovery, hosted PostgreSQL connection management and session locks, the secure authentication relay, SSE streaming and function deadlines, image upload payload limits, environment variables and secrets, and Hobby-plan eligibility and usage limits. Verify supported deployment and security boundaries before choosing the service topology. Review the proposed token-aware, ten-turn context window as part of this phase.
 - **11C — Hosted database and infrastructure.** Configure the approved PostgreSQL service and connection pooling. Establish backup, restoration, migration, secret rotation, and operational recovery procedures.
 - **11D — Deployment, production verification, and monitoring.** Proceed after explicit authorization and verify authentication, streaming, resource limits, backup restoration, and monitoring in the target environment.
 
-Phase 11 implementation begins after the owner confirms GitHub publication and CI for the Phase 10.1 checkpoint. Compatibility and production readiness remain to be verified.
+The owner confirmed GitHub publication and CI for Phase 10.1 and authorized the Phase 11A local checkpoint. Phase 11A completed local verification with 321 distinct passing tests, documented in the [final checkpoint audit](PHASE11A_PRODUCTION_POLICIES.md#final-phase-11a-checkpoint-audit). Live behavior at the higher Flash 6.9 budgets remains unverified. Phase 11B requires separate authorization. Compatibility and production readiness remain to be verified.
 
 ## Dependency policy for the approved order
 

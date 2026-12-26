@@ -67,6 +67,8 @@ The protected local server atomically accepts a run and its two messages with ow
 
 ## Growth path
 
+The [Phase 11A policy record](PHASE11A_PRODUCTION_POLICIES.md) documents authenticated policy resolution, the canonical context limit and the recommended 11B window. The authenticated coordinator depends on a persistent process and a dedicated PostgreSQL session-level advisory lock. A request-driven Function or transaction-pooled connection needs explicit compatibility work before it can replace that boundary.
+
 Use cursor pagination and indexes; start without Redis. Add Redis for distributed quotas/active-run coordination only when multiple API replicas make database-backed controls insufficient. Scale stateless API instances behind a proxy that supports long-lived streams; use DB pool limits, backpressure, idle/read timeouts, connection caps, graceful shutdown, readiness checks, metrics, request IDs, and backup/restore drills. Do not split services until measured load or team boundaries justify it.
 
 ## Repository boundaries

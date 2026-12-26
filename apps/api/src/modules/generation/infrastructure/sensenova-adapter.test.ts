@@ -51,6 +51,44 @@ async function collectFrom(stream: AsyncIterable<unknown>): Promise<unknown[]> {
 }
 
 describe("SenseNova documented streaming adapter", () => {
+  it("selects the configured provider budget by model and supported effort", async () => {
+    const advanced = "sensenova-6.9-flash";
+    const fetcher = vi.fn<typeof fetch>(async () =>
+      streamed([new TextEncoder().encode(fixtureAnswer)]),
+    );
+    const adapter = new SenseNovaAdapter(
+      "fixture",
+      [modelId, advanced],
+      "international",
+      fetcher,
+      {
+        [modelId]: { standard: 1500, highMax: 1800 },
+        [advanced]: { standard: 4096, highMax: 8192 },
+      },
+    );
+    for (const [model, effort, maxTokens] of [
+      [modelId, undefined, 1500],
+      [modelId, "none", 1500],
+      [modelId, "low", 1500],
+      [modelId, "medium", 1500],
+      [modelId, "high", 1800],
+      [modelId, "max", 1800],
+      [advanced, "none", 4096],
+      [advanced, "low", 4096],
+      [advanced, "high", 8192],
+      [advanced, "max", 8192],
+    ] as const) {
+      await collectFrom(
+        adapter.stream({ ...input, modelId: model, reasoningEffort: effort }),
+      );
+      expect(
+        JSON.parse(String(fetcher.mock.lastCall?.[1]?.body)),
+      ).toMatchObject({
+        model,
+        max_tokens: maxTokens,
+      });
+    }
+  });
   it.each([modelId, "sensenova-6.9-flash"])(
     "accepts coalesced frames larger than the per-frame budget for %s",
     async (model) => {
@@ -145,7 +183,7 @@ describe("SenseNova documented streaming adapter", () => {
     const flash = "sensenova-6.9-flash";
     const frames = [
       'data: {"choices":[{"delta":{"content":"Fixture partial answer"},"finish_reason":"length"}]}\n\n',
-      'data: {"choices":[],"usage":{"completion_tokens":2000}}\n\n',
+      'data: {"choices":[],"usage":{"completion_tokens":8192,"completion_tokens_details":{"reasoning_tokens":7800}}}\n\n',
       "data: [DONE]\n\n",
     ];
     const fetcher = vi.fn<typeof fetch>(async () =>
@@ -156,15 +194,19 @@ describe("SenseNova documented streaming adapter", () => {
       [flash],
       "international",
       fetcher,
+      {
+        [modelId]: { standard: 2000, highMax: 2000 },
+        [flash]: { standard: 4096, highMax: 8192 },
+      },
     );
     const events = adapter
-      .stream({ ...input, modelId: flash, reasoningEffort: "low" })
+      .stream({ ...input, modelId: flash, reasoningEffort: "high" })
       [Symbol.asyncIterator]();
     await expect(events.next()).resolves.toMatchObject({
       value: { type: "text_delta", text: "Fixture partial answer" },
     });
     await expect(events.next()).resolves.toMatchObject({
-      value: { type: "usage", outputTokens: 2000 },
+      value: { type: "usage", outputTokens: 8192, reasoningTokens: 7800 },
     });
     await expect(events.next()).rejects.toMatchObject({
       code: "OUTPUT_LIMIT_REACHED",

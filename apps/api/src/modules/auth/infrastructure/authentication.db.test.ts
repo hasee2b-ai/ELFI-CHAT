@@ -13,6 +13,7 @@ import type { AIProvider } from "../../generation/application/contracts.js";
 import { createSenseNovaCatalog } from "../../generation/infrastructure/sensenova-catalog.js";
 import { PrismaConversationRepository } from "../../conversations/infrastructure/prisma-conversation-repository.js";
 import { rollingAdmissions } from "../../conversations/infrastructure/generation-admissions.js";
+import { authGenerationPolicy } from "./auth-generation-policy.js";
 
 const databaseUrl = process.env.TEST_DATABASE_URL;
 const email = "account-fixture@example.test";
@@ -279,6 +280,75 @@ describe.skipIf(!databaseUrl)("PostgreSQL authentication and executor", () => {
     await expect(
       auth.login({ email: disabledEmail, password }, "127.0.0.1"),
     ).rejects.toMatchObject({ code: "INVALID_CREDENTIALS" });
+  });
+
+  it("applies a lower rolling ceiling to older archived admissions before provider dispatch", async () => {
+    if (!databaseUrl) throw new Error("Fixture database missing");
+    const address = "rolling-policy@example.test";
+    await repository.register(address, "fixture-hash");
+    const account = await client.userAccount.update({
+      where: { emailNormalized: address },
+      data: { generationEnabled: true },
+    });
+    const now = Date.now();
+    await client.deletedGenerationAdmission.createMany({
+      data: [50, 30, 10].map((minutes) => ({
+        ownerId: account.principalId,
+        idempotencyKey: `archived-${minutes}`,
+        requestHash: "1".repeat(64),
+        acceptedAt: new Date(now - minutes * 60_000),
+      })),
+    });
+    const modelId = "sensenova-6.8-flash-lite";
+    const { catalog } = createSenseNovaCatalog(modelId, "international", true);
+    let calls = 0;
+    const provider: AIProvider = {
+      id: "fixture",
+      async *stream() {
+        calls++;
+        yield { type: "text_delta", text: "fixture answer" };
+      },
+    };
+    const executor = new AuthenticatedGeneration(
+      client,
+      databaseUrl,
+      provider,
+      catalog,
+      10_000,
+      account.principalId,
+      authGenerationPolicy({ ELFI_AUTH_ROLLING_CEILING: "2" }).limits,
+    );
+    try {
+      await executor.start();
+      const attempt = executor.generation.begin(
+        { modelId, text: "fixture prompt", reasoningEffort: "none" },
+        account.principalId,
+        "lowered-rolling-limit",
+      );
+      await expect(attempt).rejects.toMatchObject({ code: "QUOTA_EXCEEDED" });
+      const failure = await attempt.catch((error: unknown) => error);
+      expect(failure).toBeInstanceOf(GenerationError);
+      if (!(failure instanceof GenerationError))
+        throw new Error("Missing retry guidance");
+      expect(failure.retryAfterSeconds).toBeGreaterThan(1700);
+      expect(failure.retryAfterSeconds).toBeLessThanOrEqual(1800);
+      expect(calls).toBe(0);
+      expect(
+        await client.generationRun.count({
+          where: { ownerId: account.principalId },
+        }),
+      ).toBe(0);
+      expect(
+        await client.deletedGenerationAdmission.count({
+          where: { ownerId: account.principalId },
+        }),
+      ).toBe(3);
+    } finally {
+      await executor.close();
+      await client.deletedGenerationAdmission.deleteMany({
+        where: { ownerId: account.principalId },
+      });
+    }
   });
 
   it("enforces entitlement, lease exclusivity, stale fencing and durable quota", async () => {
@@ -549,6 +619,117 @@ describe.skipIf(!databaseUrl)("PostgreSQL authentication and executor", () => {
       expect(calls).toBe(9);
     } finally {
       await pilot.close();
+    }
+  });
+
+  it("records usage beyond both former pilot ceilings and reuses the ledger when quotas resume", async () => {
+    if (!databaseUrl) throw new Error("Fixture database missing");
+    const address = "uncapped-pilot@example.test";
+    await repository.register(address, "fixture-hash");
+    const owner = await client.userAccount.update({
+      where: { emailNormalized: address },
+      data: { generationEnabled: true },
+    });
+    const flashLite = "sensenova-6.8-flash-lite";
+    const flash = "sensenova-6.9-flash";
+    const { catalog } = createSenseNovaCatalog(
+      flashLite,
+      "international",
+      true,
+      true,
+    );
+    let dispatches = 0;
+    const provider: AIProvider = {
+      id: "fixture",
+      async *stream() {
+        dispatches++;
+        yield { type: "text_delta", text: "fixture answer" };
+        yield {
+          type: "usage",
+          inputTokens: 7,
+          outputTokens: 3,
+          totalTokens: 10,
+        };
+      },
+    };
+    const executor = new AuthenticatedGeneration(
+      client,
+      databaseUrl,
+      provider,
+      catalog,
+      null,
+      owner.principalId,
+      undefined,
+      true,
+    );
+    const acceptedSince = new Date();
+    try {
+      await executor.start();
+      for (let index = 0; index < 12; index++) {
+        const prompt = {
+          modelId: index % 2 === 0 ? flashLite : flash,
+          text: "fixture question",
+          reasoningEffort: "none",
+        };
+        const key = `uncapped-${index}`;
+        const prepared = await executor.generation.begin(
+          prompt,
+          owner.principalId,
+          key,
+        );
+        await expect(
+          executor.generation.begin(
+            prompt,
+            owner.principalId,
+            "uncapped-concurrent",
+          ),
+        ).rejects.toMatchObject({ code: "CONCURRENCY_LIMIT" });
+        for await (const event of prepared.session.events())
+          await prepared.persistence.observe(event, prepared.session.status);
+        await expect(
+          executor.generation.begin(prompt, owner.principalId, key),
+        ).rejects.toMatchObject({ code: "DUPLICATE_REQUEST" });
+      }
+    } finally {
+      await executor.close();
+    }
+    const where = {
+      ownerId: owner.principalId,
+      acceptedAt: { gte: acceptedSince },
+    };
+    await expect(client.generationRun.count({ where })).resolves.toBe(12);
+    await expect(
+      client.generationRun.aggregate({
+        where: { ...where, status: "COMPLETED" },
+        _sum: { inputTokens: true, outputTokens: true, totalTokens: true },
+      }),
+    ).resolves.toMatchObject({
+      _sum: { inputTokens: 84, outputTokens: 36, totalTokens: 120 },
+    });
+    const capped = new AuthenticatedGeneration(
+      client,
+      databaseUrl,
+      provider,
+      catalog,
+      5,
+      owner.principalId,
+    );
+    try {
+      await capped.start();
+      await expect(
+        capped.generation.begin(
+          {
+            modelId: flashLite,
+            text: "fixture question",
+            reasoningEffort: "none",
+          },
+          owner.principalId,
+          "after-restoring-quotas",
+        ),
+      ).rejects.toMatchObject({ code: "QUOTA_EXCEEDED" });
+      expect(dispatches).toBe(12);
+    } finally {
+      await capped.close();
     }
   });
 });

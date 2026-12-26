@@ -1,5 +1,7 @@
 # ELFI CHAT testing strategy and quality gates
 
+Phase 11A covers bounded server-side override validation, policy defaults, production activation guards, per-model output mapping via the fixture provider, and the durable rolling ceiling when historical admissions exceed a lowered limit. The isolated database suite verifies that rejected work retains existing ledger rows and never dispatches to the provider. See the [Phase 11A policy record](PHASE11A_PRODUCTION_POLICIES.md).
+
 Phase 10.1 exercises the public page from a production build with responsive reflow, keyboard interaction, theme persistence, local asset delivery, and axe checks. The account QA fixture verifies conditional enrollment links and the protected workspace redirect. Standalone workspace tests use an opt-in fixture route, and the private session restoration cases retain their own QA suite. See the [landing page verification record](PHASE10_1_LANDING_PAGE.md).
 
 Phase 10 adds `pnpm test:e2e:qa` for a shared authenticated browser path and Chromium accessibility checks. `node apps/api/scripts/test-db.mjs --phase10-drills` runs the synthetic restore, bounded load, and executor loss workflow after an API build. See the [QA evidence and release gates](PHASE10_QUALITY_ASSURANCE.md). Keep the cross-browser fixture separate from real pilot accounts and credentials.

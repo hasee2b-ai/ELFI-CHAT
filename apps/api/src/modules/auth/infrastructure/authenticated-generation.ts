@@ -11,6 +11,7 @@ import type {
 } from "../../generation/application/contracts.js";
 import { GenerationError } from "../../generation/application/generation-error.js";
 import { localGenerationLimits } from "../../generation/application/local-resource-policy.js";
+import type { GenerationLimits } from "../../generation/application/validation.js";
 import { LocalAdmission } from "../../generation/infrastructure/local-admission.js";
 import {
   countAuthenticatedAdmissions,
@@ -30,7 +31,6 @@ export class AuthenticatedGeneration {
   >();
   private ready = false;
   readonly generation: PersistentGeneration;
-  readonly limits = localGenerationLimits;
 
   constructor(
     private readonly client: PrismaClient,
@@ -39,13 +39,17 @@ export class AuthenticatedGeneration {
     catalog: ModelCatalog,
     private readonly dailyLimit: number | null,
     private readonly allowedPrincipalId?: string,
+    readonly limits: GenerationLimits = localGenerationLimits,
+    private readonly disableRollingQuota = false,
   ) {
     if (dailyLimit === null && !allowedPrincipalId)
       throw new Error("The daily override requires a restricted principal");
+    if (disableRollingQuota && dailyLimit !== null)
+      throw new Error("The rolling override requires the pilot quota policy");
     this.engine = new GenerationEngine(
       provider,
       catalog,
-      new LocalAdmission(this.limits),
+      new LocalAdmission(this.limits, undefined, !disableRollingQuota),
       this.limits,
       {
         record(entry) {
@@ -169,16 +173,24 @@ export class AuthenticatedGeneration {
       account.disabledAt
     )
       throw new GenerationError("GENERATION_UNAVAILABLE");
+    if (this.disableRollingQuota) return;
     const now = new Date();
-    const rollingStart = new Date(now.getTime() - 60 * 60_000);
-    const earliest = await rollingAdmissions(tx, owner, rollingStart);
-    if (earliest.length >= 10 && earliest[0])
+    const { quotaWindowMs, maxRequestsPerWindow } = this.limits;
+    const rollingStart = new Date(now.getTime() - quotaWindowMs);
+    const recent = await rollingAdmissions(
+      tx,
+      owner,
+      rollingStart,
+      maxRequestsPerWindow,
+    );
+    const threshold = recent[maxRequestsPerWindow - 1];
+    if (threshold)
       throw new GenerationError(
         "QUOTA_EXCEEDED",
         Math.max(
           1,
           Math.ceil(
-            (earliest[0].acceptedAt.getTime() + 60 * 60_000 - now.getTime()) /
+            (threshold.acceptedAt.getTime() + quotaWindowMs - now.getTime()) /
               1000,
           ),
         ),

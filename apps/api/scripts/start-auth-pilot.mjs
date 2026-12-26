@@ -4,7 +4,7 @@ import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "../dist/generated/prisma/index.js";
 import { bootstrap } from "../dist/bootstrap.js";
 import { configuredExecution } from "../dist/modules/auth/infrastructure/auth-config.js";
-import { localGenerationLimits } from "../dist/modules/generation/application/local-resource-policy.js";
+import { authGenerationPolicy } from "../dist/modules/auth/infrastructure/auth-generation-policy.js";
 import { SENSENOVA_CHAT_ENDPOINTS } from "../dist/modules/generation/infrastructure/sensenova-adapter.js";
 import {
   countAuthenticatedAdmissions,
@@ -46,13 +46,11 @@ async function main() {
     throw new PilotSetupError(
       "The existing international Flash-Lite provider configuration is required.",
     );
-  if (
-    process.env.NODE_ENV === "production" &&
-    process.env.ELFI_AUTH_PILOT_NO_DAILY_LIMIT === "true"
-  )
+  if (process.env.NODE_ENV === "production")
     throw new PilotSetupError(
-      "Production cannot use the pilot daily override.",
+      "The development pilot cannot run in production.",
     );
+  const defaultDailyCeiling = 5;
   const values = {
     ...process.env,
     DATABASE_URL: database,
@@ -63,11 +61,12 @@ async function main() {
     ELFI_AUTH_ENABLED: "true",
     ELFI_AUTH_HTTP_LOOPBACK: "true",
     ELFI_AUTH_REGISTRATION: "false",
-    ELFI_AUTH_DAILY_CEILING: "5",
+    ELFI_AUTH_DAILY_CEILING: String(defaultDailyCeiling),
     SENSENOVA_API_KEY,
     SENSENOVA_REGION,
     SENSENOVA_MODEL,
   };
+  const { limits, outputTokens } = authGenerationPolicy(values);
   const execution = configuredExecution(values, true);
   if (mode === "--start" && !execution)
     throw new PilotSetupError(
@@ -130,13 +129,14 @@ async function main() {
     const utcDay = new Date();
     utcDay.setUTCHours(0, 0, 0, 0);
     usedToday = await countAuthenticatedAdmissions(client, utcDay);
-    usedRolling = (
-      await rollingAdmissions(
-        client,
-        account.principalId,
-        new Date(Date.now() - 3_600_000),
-      )
-    ).length;
+    if (!execution?.disableRollingQuota)
+      usedRolling = (
+        await rollingAdmissions(
+          client,
+          account.principalId,
+          new Date(Date.now() - limits.quotaWindowMs),
+        )
+      ).length;
   } finally {
     await client.$disconnect();
   }
@@ -147,20 +147,23 @@ async function main() {
         SENSENOVA_MODEL,
       ],
       generationDeadlines: {
-        stallTimeoutMs: localGenerationLimits.stallTimeoutMs,
-        overallTimeoutMs: localGenerationLimits.overallTimeoutMs,
+        stallTimeoutMs: limits.stallTimeoutMs,
+        overallTimeoutMs: limits.overallTimeoutMs,
       },
+      outputTokens,
       region: SENSENOVA_REGION,
       endpoint: SENSENOVA_CHAT_ENDPOINTS.international,
       selectedAccountEntitled: account.generationEnabled,
       otherActiveEntitlements: 0,
-      dailyCeiling: execution?.dailyLimit === null ? null : 5,
+      dailyCeiling: execution?.dailyLimit === null ? null : defaultDailyCeiling,
       usedToday,
       rollingUsed: usedRolling,
-      rollingCeiling: 10,
+      rollingCeiling: execution?.disableRollingQuota
+        ? null
+        : limits.maxRequestsPerWindow,
       ...(execution?.dailyLimit === null
         ? {}
-        : { remainingToday: Math.max(0, 5 - usedToday) }),
+        : { remainingToday: Math.max(0, defaultDailyCeiling - usedToday) }),
     }),
   );
   if (mode !== "--start" || !execution) return;
@@ -173,6 +176,8 @@ async function main() {
     ELFI_AUTH_ENABLED: values.ELFI_AUTH_ENABLED,
     ELFI_AUTH_HTTP_LOOPBACK: values.ELFI_AUTH_HTTP_LOOPBACK,
     ELFI_AUTH_REGISTRATION: values.ELFI_AUTH_REGISTRATION,
+    // Bootstrap validates output budgets against the configured provider region.
+    SENSENOVA_REGION: values.SENSENOVA_REGION,
   });
   await bootstrap({ ...execution, allowedPrincipalId: account.principalId });
   console.log("Authenticated pilot listening on http://127.0.0.1:4000");

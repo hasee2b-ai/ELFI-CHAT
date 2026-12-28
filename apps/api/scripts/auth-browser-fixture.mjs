@@ -156,7 +156,52 @@ const provider = {
       // Keep the provider silent past the former Flash image inactivity limit.
       const { setTimeout: wait } = await import("node:timers/promises");
       await wait(31_500, undefined, { signal });
-      yield { type: "text_delta", text: "Image fixture received." };
+      yield {
+        type: "text_delta",
+        text: "Image fixture received. It contains a blue circle.",
+      };
+      return;
+    }
+    if (prompt === "What shape was described in the image?") {
+      if (
+        modelId !== "sensenova-6.9-flash" ||
+        messages.some((message) => message.images?.length) ||
+        !messages.some(
+          (message) =>
+            message.role === "assistant" &&
+            message.content ===
+              "Image fixture received. It contains a blue circle.",
+        ) ||
+        !messages.some(
+          (message) =>
+            message.role === "user" &&
+            message.content.includes("An image from this turn is unavailable"),
+        )
+      )
+        throw new Error("Unexpected text-only image follow-up context");
+      yield {
+        type: "text_delta",
+        text: "The previous answer described a blue circle.",
+      };
+      return;
+    }
+    if (prompt === "Use the original image again") {
+      if (
+        modelId !== "sensenova-6.8-flash-lite" ||
+        !messages.some(
+          (message) =>
+            message.content === "Describe the image fixture" &&
+            message.images?.[0]?.mediaType === "image/png",
+        ) ||
+        !messages.some(
+          (message) =>
+            message.content === "The previous answer described a blue circle.",
+        )
+      )
+        throw new Error(
+          "The image and mixed-model text should both survive the switch",
+        );
+      yield { type: "text_delta", text: "Original image context restored." };
       return;
     }
     if (

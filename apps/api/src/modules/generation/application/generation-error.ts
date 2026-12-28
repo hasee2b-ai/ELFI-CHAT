@@ -37,7 +37,8 @@ const definitions: Record<
   },
   IMAGE_INPUT_UNAVAILABLE: {
     status: 422,
-    message: "Switch to Flash Lite to continue with image context.",
+    message:
+      "Remove the attached images or select a model that accepts images.",
   },
   PROVIDER_UNAVAILABLE: { status: 503, message: "AI provider is unavailable" },
   PROVIDER_AUTH_FAILED: {

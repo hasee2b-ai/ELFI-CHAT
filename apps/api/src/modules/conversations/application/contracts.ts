@@ -40,6 +40,7 @@ export interface RegenerationTarget {
   userMessageId: string;
   userSequence: number;
   content: string;
+  hasImages?: boolean;
 }
 
 export interface ForkPrompt {
@@ -47,6 +48,19 @@ export interface ForkPrompt {
   readonly messageId: string;
   readonly maxMessages: number;
 }
+
+export interface ContextTurn {
+  readonly question: string;
+  readonly answer: string;
+  readonly imageSizes: readonly number[];
+}
+
+/** Project a contiguous suffix before fetching eligible attachment bytes. */
+export type ContextSelection = (turns: readonly ContextTurn[]) => {
+  first: number;
+  includeImages: boolean;
+  imageNotices?: ReadonlySet<number>;
+};
 
 export interface TerminalRecord {
   runId: string;
@@ -82,6 +96,7 @@ export interface ConversationRepository {
     maxMessages: number,
     beforeUserSequence?: number,
     recordImageLoad?: (durationMs: number) => void,
+    selectContext?: ContextSelection,
   ): Promise<GenerationMessage[] | null>;
   regenerationTarget(
     ownerId: string,
@@ -101,6 +116,7 @@ export interface ConversationRepository {
     ownerId: string,
     source: ForkPrompt,
     recordImageLoad?: (durationMs: number) => void,
+    selectContext?: ContextSelection,
   ): Promise<GenerationMessage[]>;
   findIdempotency(
     ownerId: string,

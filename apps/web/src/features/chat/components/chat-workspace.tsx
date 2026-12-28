@@ -90,6 +90,13 @@ export function ChatWorkspace({
       !compatible && fallback ? `Reasoning changed to ${fallback}.` : "",
     );
     setModelPreferenceError("");
+    if (model.imageInput)
+      setGeneration((current) =>
+        current.status === "failed" &&
+        current.code === "IMAGE_INPUT_UNAVAILABLE"
+          ? { status: "idle" }
+          : current,
+      );
     setSelectedModelId(id);
     if (onModelPreference) {
       preferenceWrite.current = preferenceWrite.current
@@ -389,6 +396,7 @@ export function ChatWorkspace({
         setGeneration({
           status: "failed",
           messageId: targetId ? assistantId : messageId,
+          code: error instanceof ChatServiceFailure ? error.code : undefined,
           reason: edit
             ? `${reason.endsWith(".") ? reason : `${reason}.`} Your edit was kept.`
             : targetId

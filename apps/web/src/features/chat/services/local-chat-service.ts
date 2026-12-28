@@ -426,11 +426,8 @@ export class LocalChatService implements ChatService {
           payload.error.code === "IMAGE_INPUT_UNAVAILABLE"
         )
           throw new LocalChatFailure(
-            options.conversationId &&
-              !options.regenerateAssistantId &&
-              !options.editUserMessageId
-              ? "Switch to Flash Lite to continue with image context, or choose New chat to use this draft in a text-only conversation."
-              : "Switch to Flash Lite to continue with image context.",
+            "Remove the attached images or select a model that accepts images.",
+            "IMAGE_INPUT_UNAVAILABLE",
           );
       }
       if (response.status === 429) {

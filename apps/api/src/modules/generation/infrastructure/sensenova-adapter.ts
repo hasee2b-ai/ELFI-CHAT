@@ -38,6 +38,21 @@ export class SenseNovaAdapter implements AIProvider {
     >,
   ) {}
 
+  outputTokenBudget(
+    modelId: string,
+    effort?: ProviderRequest["reasoningEffort"],
+  ): number {
+    const budget =
+      modelId === flash || modelId === flashLite
+        ? this.outputTokens?.[modelId]
+        : undefined;
+    return (
+      (effort === "high" || effort === "max"
+        ? budget?.highMax
+        : budget?.standard) ?? localOutputTokenLimit
+    );
+  }
+
   async *stream(
     input: ProviderRequest & { readonly signal: AbortSignal },
   ): AsyncIterable<ProviderEvent> {
@@ -55,11 +70,6 @@ export class SenseNovaAdapter implements AIProvider {
       (advanced && effort === "medium")
     )
       throw new GenerationError("UNSUPPORTED_CAPABILITY");
-    const budget = this.outputTokens?.[model];
-    const maxTokens =
-      (effort === "high" || effort === "max"
-        ? budget?.highMax
-        : budget?.standard) ?? localOutputTokenLimit;
     const report = input.reportDiagnostic;
     const invalid = (stage: ProviderFailureStage): never => {
       report?.({ type: "failure", stage });
@@ -86,7 +96,7 @@ export class SenseNovaAdapter implements AIProvider {
           };
         }),
         stream: true,
-        max_tokens: maxTokens,
+        max_tokens: this.outputTokenBudget(model, effort),
         ...(effort === undefined
           ? {}
           : advanced || effort === "none"

@@ -21,6 +21,7 @@ import type {
   ModelCatalog,
 } from "../../generation/application/contracts.js";
 import type { PromptImage } from "./image-policy.js";
+import { historicalImageNotice } from "./context-window.js";
 
 const ownerId = "11111111-1111-4111-8111-111111111111";
 const conversationId = "22222222-2222-4222-8222-222222222222";
@@ -90,7 +91,12 @@ function harness(
     },
     async regenerationTarget() {
       return options.catalog
-        ? { userMessageId: messageId, content: "original", userSequence: 2 }
+        ? {
+            userMessageId: messageId,
+            content: "original",
+            userSequence: 2,
+            hasImages: Boolean(options.regenerationImages?.length),
+          }
         : null;
     },
     async regenerationImages() {
@@ -139,16 +145,6 @@ describe("persistent generation coordinator", () => {
       body: { text: "question", attachmentIds: [messageId] },
     },
     {
-      label: "follow-up",
-      body: { text: "question", conversationId },
-      previousImage: true,
-    },
-    {
-      label: "regeneration",
-      body: { conversationId, regenerateAssistantId: messageId },
-      originalImage: true,
-    },
-    {
       label: "edit with retained attachment",
       body: {
         conversationId,
@@ -157,14 +153,9 @@ describe("persistent generation coordinator", () => {
         attachmentIds: [messageId],
       },
     },
-    {
-      label: "edit with an earlier image",
-      body: { conversationId, editUserMessageId: messageId, text: "edit" },
-      previousImage: true,
-    },
   ])(
     "rejects Flash images before reservation or provider dispatch for $label",
-    async ({ body, previousImage, originalImage }) => {
+    async ({ body }) => {
       const { catalog, publicModels } = createSenseNovaCatalog(
         flashLite,
         "international",
@@ -177,13 +168,7 @@ describe("persistent generation coordinator", () => {
       expect(
         publicModels.find((model) => model.id === flashLite)?.imageInput,
       ).toBe(true);
-      const app = harness({
-        catalog,
-        history: previousImage
-          ? [{ role: "user", content: "prior image", images: [image] }]
-          : [],
-        regenerationImages: originalImage ? [image] : [],
-      });
+      const app = harness({ catalog });
       const key = "fixture_image_key";
       await expect(
         app.service.begin({ ...body, modelId: flash }, ownerId, key),
@@ -205,6 +190,35 @@ describe("persistent generation coordinator", () => {
       );
     },
   );
+  it("regenerates a saved image prompt as text without reading its bytes or storing a provider notice", async () => {
+    const { catalog } = createSenseNovaCatalog(
+      flashLite,
+      "international",
+      true,
+      true,
+    );
+    const app = harness({ catalog, regenerationImages: [image] });
+    const imageRead = vi.spyOn(app.repository, "regenerationImages");
+    const run = await app.service.begin(
+      {
+        modelId: flash,
+        conversationId,
+        regenerateAssistantId: messageId,
+      },
+      ownerId,
+      "regenerated_image_fixture",
+    );
+    for await (const event of run.session.events())
+      await run.persistence.observe(event, run.session.status);
+    expect(imageRead).not.toHaveBeenCalled();
+    expect(app.calls).toHaveBeenCalledExactlyOnceWith([
+      assistantBehavior,
+      { role: "user", content: "original" + historicalImageNotice },
+    ]);
+    expect(app.accept).toHaveBeenCalledWith(
+      expect.objectContaining({ text: "original" }),
+    );
+  });
   it("leaves first-text latency unset when a run ends after progress alone", async () => {
     const app = harness();
     const limits = parseGenerationLimits();

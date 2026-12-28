@@ -38,6 +38,8 @@ Per-user quotas plus per-IP admission limits, maximum concurrent runs, token/out
 
 ## Release checks
 
+The [Phase 11B ingress design](PHASE11B_CONTEXT_AND_VERCEL.md#authentication-secure-ingress-and-uploads) records the remaining gates for cross-project authentication, trusted proxy identity and private attachments. The hosted design is pending approval. The application keeps its current private loopback relay and production enrollment and paid-inference guards.
+
 The [Phase 11A policy record](PHASE11A_PRODUCTION_POLICIES.md) catalogs temporary development switches and required production safeguards. Server-side rolling and output caps can be tightened within approved maxima. Production startup still rejects public enrollment and paid inference. The protected-local and pilot-only override paths stay closed in production.
 
 Threat-model auth, IDOR, XSS, CSRF, rate bypass, prompt-content logging, stream disconnects, and quota races. Security tests are required before production. No live provider calls in CI by default.

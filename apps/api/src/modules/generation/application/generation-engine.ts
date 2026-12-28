@@ -44,6 +44,15 @@ export class GenerationEngine {
     private readonly observer?: GenerationObserver,
   ) {}
 
+  contextBudget(modelId: string, effort: ReasoningEffort | undefined) {
+    const model = this.models.get(modelId);
+    return {
+      supportsImages: model?.inputModalities.includes("image") ?? false,
+      contextWindowTokens: model?.contextWindowTokens,
+      completionTokens: this.provider?.outputTokenBudget?.(modelId, effort),
+    };
+  }
+
   resolveReasoning(
     modelId: string,
     value: unknown,

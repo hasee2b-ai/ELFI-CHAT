@@ -1318,11 +1318,11 @@ test("entitled chat offers all reasoning options and restores timed Markdown and
   );
 });
 
-test("uploads private images and restores the multimodal conversation", async ({
+test("uploads private images and continues the saved conversation across models and refresh", async ({
   page,
   request,
 }) => {
-  test.setTimeout(75_000);
+  test.setTimeout(90_000);
   let generationPosts = 0;
   let uploadPosts = 0;
   page.on("request", (request) => {
@@ -1594,29 +1594,31 @@ test("uploads private images and restores the multimodal conversation", async ({
   expect(generationPosts).toBe(1);
 
   await pickModel("SenseNova 6.9 Flash");
-  const followUpText = "Model fixture follow-up";
+  const followUpText = "What shape was described in the image?";
   await draft.fill(followUpText);
-  const blockedRun = () =>
+  const runResponse = () =>
     page.waitForResponse(
       (response) =>
         response.request().method() === "POST" &&
         new URL(response.url()).pathname === "/v1/runs",
     );
   const alert = page.locator(".chat-workspace").getByRole("alert");
-  const followUp = blockedRun();
+  const followUp = runResponse();
   await send.click();
-  expect((await followUp).status()).toBe(422);
-  await expect(alert).toContainText(
-    "Switch to Flash Lite to continue with image context, or choose New chat to use this draft in a text-only conversation.",
+  expect((await followUp).ok()).toBe(true);
+  const answer = page.getByText(
+    "The previous answer described a blue circle.",
+    { exact: true },
   );
-  await expect(draft).toHaveValue(followUpText);
-  const regeneration = blockedRun();
+  await expect(answer).toHaveCount(1);
+  await expect(alert).toHaveCount(0);
+  await expect(draft).toBeEmpty();
+  const regeneration = runResponse();
   await page.getByRole("button", { name: "Regenerate response" }).click();
-  expect((await regeneration).status()).toBe(422);
-  await expect(alert).toContainText(
-    "Switch to Flash Lite to continue with image context.",
-  );
-  await page.getByRole("button", { name: "Edit message" }).click();
+  expect((await regeneration).ok()).toBe(true);
+  await expect(answer).toHaveCount(2);
+  await expect(alert).toHaveCount(0);
+  await page.getByRole("button", { name: "Edit message" }).first().click();
   const edit = page.locator(".message-edit-form");
   await expect(
     edit.getByRole("button", { name: "View fixture.png" }),
@@ -1636,24 +1638,24 @@ test("uploads private images and restores the multimodal conversation", async ({
     page.getByRole("button", { name: "View fixture.png" }),
   ).toBeVisible();
   expect(generationPosts).toBe(3);
-  await page.getByRole("button", { name: "Open navigation" }).click();
-  await page.getByRole("button", { name: "New chat" }).click();
-  await expect(page).toHaveURL(origin + "/app");
-  await expect(draft).toHaveValue(followUpText);
-  await expect(alert).toHaveCount(0);
+  await page.reload();
+  await expect(
+    page.getByRole("button", { name: "Model: SenseNova 6.9 Flash" }),
+  ).toBeVisible();
+  await expect(answer).toHaveCount(2);
   await expect(
     page.getByRole("button", { name: "View fixture.png" }),
-  ).toHaveCount(0);
-  const textOnly = page.waitForRequest("**/v1/runs");
-  await send.click();
-  expect((await textOnly).postDataJSON()).toEqual({
-    modelId: "sensenova-6.9-flash",
-    reasoningEffort: "high",
-    text: followUpText,
-  });
-  await expect(
-    page.getByText("Fixture answer from sensenova-6.9-flash."),
   ).toBeVisible();
+  await pickModel("SenseNova 6.8 Flash Lite");
+  await expect(attach).toBeVisible();
+  await draft.fill("Use the original image again");
+  const restoredRun = runResponse();
+  await send.click();
+  expect((await restoredRun).ok()).toBe(true);
+  await expect(
+    page.getByText("Original image context restored."),
+  ).toBeVisible();
+  await expect(alert).toHaveCount(0);
   expect(generationPosts).toBe(4);
 });
 

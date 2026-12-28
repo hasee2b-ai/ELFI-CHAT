@@ -2,10 +2,10 @@ import { reclaimImages, selectedImages } from "./prisma-image-store.js";
 import { imageLimits, isImageMediaType } from "../application/image-policy.js";
 import { randomUUID } from "node:crypto";
 import { PrismaPg } from "@prisma/adapter-pg";
-import { PrismaClient } from "../../../generated/prisma/index.js";
-import type { Prisma } from "../../../generated/prisma/index.js";
+import { Prisma, PrismaClient } from "../../../generated/prisma/index.js";
 import { GenerationError } from "../../generation/application/generation-error.js";
 import { PersistenceError } from "../application/contracts.js";
+import { historicalImageNotice } from "../application/context-window.js";
 import type {
   AcceptedRun,
   ConversationRepository,
@@ -13,6 +13,7 @@ import type {
   ConversationUpdate,
   RegenerationTarget,
   ForkPrompt,
+  ContextSelection,
   StoredMessage,
   TerminalRecord,
 } from "../application/contracts.js";
@@ -22,23 +23,13 @@ import type { ExportConversation } from "../application/conversation-export.js";
 
 const active = ["PENDING", "RUNNING", "CANCELLING"] as const;
 
-async function canonicalTurns(
-  db: Prisma.TransactionClient,
+function canonicalTurnQuery(
   ownerId: string,
   conversationId: string,
-  maxMessages: number,
   beforeUserSequence: number | null,
 ) {
-  const turns = await db.$queryRaw<
-    {
-      id: string;
-      question: string;
-      answer: string;
-      effort: StoredMessage["reasoningEffort"] | null;
-      model: string | null;
-    }[]
-  >`
-    SELECT u.id, u.content AS question, COALESCE(latest.content, inherited.content) AS answer,
+  return Prisma.sql`
+    SELECT u.id, u.sequence, u.content AS question, COALESCE(latest.content, inherited.content) AS answer,
            CASE WHEN latest.content IS NULL THEN inherited."inheritedReasoningEffort" ELSE latest.effort END AS effort,
            CASE WHEN latest.content IS NULL THEN inherited."inheritedModelId" ELSE latest.model_id END AS model
     FROM "Message" u
@@ -51,37 +42,67 @@ async function canonicalTurns(
     ) latest ON true
     LEFT JOIN "Message" inherited ON inherited."conversationId" = u."conversationId"
       AND inherited.sequence = u.sequence + 1 AND inherited."inherited"
+    JOIN "Conversation" c ON c.id = u."conversationId" AND c."ownerId" = ${ownerId}::uuid
     WHERE u."conversationId" = ${conversationId}::uuid AND u.role = 'USER'
       AND (${beforeUserSequence}::int IS NULL OR u.sequence < ${beforeUserSequence}::int)
       AND COALESCE(latest.content, inherited.content) IS NOT NULL
-    ORDER BY u.sequence LIMIT ${Math.floor(maxMessages / 2) + 1}
   `;
-  if (turns.length * 2 + 1 > maxMessages)
-    throw new PersistenceError("CONTEXT_LIMIT");
-  return turns;
+}
+
+async function canonicalTurns(
+  db: Prisma.TransactionClient,
+  ownerId: string,
+  conversationId: string,
+  maxMessages: number,
+  beforeUserSequence: number | null,
+) {
+  const turns = await db.$queryRaw<
+    { id: string; question: string; answer: string }[]
+  >`
+    SELECT id, question, answer
+    FROM (${canonicalTurnQuery(ownerId, conversationId, beforeUserSequence)}) turns
+    ORDER BY sequence DESC LIMIT ${Math.max(0, Math.floor((maxMessages - 1) / 2))}
+  `;
+  return turns.reverse();
 }
 
 async function promptHistory(
   db: Prisma.TransactionClient,
   turns: Awaited<ReturnType<typeof canonicalTurns>>,
   recordImageLoad?: (durationMs: number) => void,
+  selectContext?: ContextSelection,
 ): Promise<GenerationMessage[]> {
   if (!turns.length) return [];
   const started = performance.now();
   const where = { messageId: { in: turns.map((turn) => turn.id) } };
   const sizes = await db.messageImage.findMany({
     where,
-    select: { attachment: { select: { size: true } } },
+    select: { messageId: true, attachment: { select: { size: true } } },
   });
+  const projection = selectContext?.(
+    turns.map((turn) => ({
+      ...turn,
+      imageSizes: sizes
+        .filter((row) => row.messageId === turn.id)
+        .map((row) => row.attachment.size),
+    })),
+  );
+  const first = projection?.first ?? 0;
+  const selected = turns.slice(first);
+  const selectedIds = new Set(selected.map((turn) => turn.id));
+  const selectedSizes =
+    projection?.includeImages === false
+      ? []
+      : sizes.filter((row) => selectedIds.has(row.messageId));
   if (
-    sizes.length > imageLimits.perContext ||
-    sizes.reduce((sum, row) => sum + row.attachment.size, 0) >
+    selectedSizes.length > imageLimits.perContext ||
+    selectedSizes.reduce((sum, row) => sum + row.attachment.size, 0) >
       imageLimits.contextBytes
   )
     throw new PersistenceError("CONTEXT_LIMIT");
-  const records = sizes.length
+  const records = selectedSizes.length
     ? await db.messageImage.findMany({
-        where,
+        where: { messageId: { in: [...selectedIds] } },
         orderBy: { position: "asc" },
         select: {
           messageId: true,
@@ -90,7 +111,7 @@ async function promptHistory(
       })
     : [];
   recordImageLoad?.(performance.now() - started);
-  return turns.flatMap(({ id, question, answer }) => {
+  return selected.flatMap(({ id, question, answer }, index) => {
     const images = records
       .filter((record) => record.messageId === id)
       .map(({ attachment }) => {
@@ -101,7 +122,9 @@ async function promptHistory(
     return [
       {
         role: "user" as const,
-        content: question,
+        content: projection?.imageNotices?.has(first + index)
+          ? question + historicalImageNotice
+          : question,
         ...(images.length ? { images } : {}),
       },
       { role: "assistant" as const, content: answer },
@@ -109,7 +132,7 @@ async function promptHistory(
   });
 }
 
-async function forkHistory(
+async function forkAnchor(
   db: Prisma.TransactionClient,
   ownerId: string,
   source: ForkPrompt,
@@ -135,13 +158,40 @@ async function forkHistory(
     })
   )
     throw new GenerationError("CONCURRENCY_LIMIT");
-  return canonicalTurns(
-    db,
-    ownerId,
-    source.conversationId,
-    source.maxMessages,
-    target.sequence,
-  );
+  return target.sequence;
+}
+
+async function copyForkHistory(
+  db: Prisma.TransactionClient,
+  ownerId: string,
+  source: ForkPrompt,
+  anchor: number,
+  destinationId: string,
+): Promise<number> {
+  const [result] = await db.$queryRaw<{ turns: number }[]>`
+    WITH turns AS MATERIALIZED (
+      SELECT *, row_number() OVER (ORDER BY sequence)::int AS ordinal,
+        gen_random_uuid() AS user_id, gen_random_uuid() AS assistant_id
+      FROM (${canonicalTurnQuery(ownerId, source.conversationId, anchor)}) canonical
+    ), inserted AS (
+      INSERT INTO "Message" (id, "conversationId", sequence, role, content,
+        inherited, "inheritedReasoningEffort", "inheritedModelId")
+      SELECT user_id, ${destinationId}::uuid, ordinal * 2 - 1, 'USER'::"MessageRole",
+        question, false, NULL, NULL FROM turns
+      UNION ALL
+      SELECT assistant_id, ${destinationId}::uuid, ordinal * 2, 'ASSISTANT'::"MessageRole",
+        answer, true, effort, model FROM turns
+      RETURNING id
+    ), copied_images AS (
+      INSERT INTO "MessageImage" ("messageId", "conversationId", "ownerId", "attachmentId", position)
+      SELECT t.user_id, ${destinationId}::uuid, i."ownerId", i."attachmentId", i.position
+      FROM turns t JOIN inserted ON inserted.id = t.user_id
+      JOIN "MessageImage" i ON i."messageId" = t.id AND i."ownerId" = ${ownerId}::uuid
+    )
+    SELECT count(*)::int AS turns FROM turns
+  `;
+  if (!result) throw new PersistenceError("UNAVAILABLE");
+  return result.turns;
 }
 
 async function latestRegenerationTarget(
@@ -158,7 +208,14 @@ async function latestRegenerationTarget(
       assistantRun: {
         select: {
           status: true,
-          userMessage: { select: { id: true, sequence: true, content: true } },
+          userMessage: {
+            select: {
+              id: true,
+              sequence: true,
+              content: true,
+              _count: { select: { images: true } },
+            },
+          },
         },
       },
     },
@@ -177,6 +234,7 @@ async function latestRegenerationTarget(
     userMessageId: run.userMessage.id,
     userSequence: run.userMessage.sequence,
     content: run.userMessage.content,
+    ...(run.userMessage._count.images ? { hasImages: true } : {}),
   };
 }
 
@@ -646,6 +704,7 @@ export class PrismaConversationRepository implements ConversationRepository {
     maxMessages: number,
     beforeUserSequence?: number,
     recordImageLoad?: (durationMs: number) => void,
+    selectContext?: ContextSelection,
   ): Promise<GenerationMessage[] | null> {
     const conversation = await this.client.conversation.findFirst({
       where: { id: conversationId, ownerId },
@@ -662,6 +721,7 @@ export class PrismaConversationRepository implements ConversationRepository {
         beforeUserSequence ?? null,
       ),
       recordImageLoad,
+      selectContext,
     );
   }
 
@@ -669,11 +729,19 @@ export class PrismaConversationRepository implements ConversationRepository {
     ownerId: string,
     source: ForkPrompt,
     recordImageLoad?: (durationMs: number) => void,
+    selectContext?: ContextSelection,
   ): Promise<GenerationMessage[]> {
     return promptHistory(
       this.client,
-      await forkHistory(this.client, ownerId, source),
+      await canonicalTurns(
+        this.client,
+        ownerId,
+        source.conversationId,
+        source.maxMessages,
+        await forkAnchor(this.client, ownerId, source),
+      ),
       recordImageLoad,
+      selectContext,
     );
   }
 
@@ -753,9 +821,6 @@ export class PrismaConversationRepository implements ConversationRepository {
           });
           if (retired) throw new PersistenceError("CONFLICT");
           const conversationId = input.conversationId ?? randomUUID();
-          const inheritedTurns = input.fork
-            ? await forkHistory(tx, input.ownerId, input.fork)
-            : [];
           const messageCount = input.regenerateAssistantId ? 1 : 2;
           let firstSequence: number;
           if (input.conversationId) {
@@ -776,50 +841,24 @@ export class PrismaConversationRepository implements ConversationRepository {
                 id: conversationId,
                 ownerId: input.ownerId,
                 title: titleFrom(input.text),
-                nextMessageSequence: inheritedTurns.length * 2 + 3,
+                nextMessageSequence: 3,
               },
             });
-            firstSequence = inheritedTurns.length * 2 + 1;
-            const inherited = inheritedTurns.map((turn) => ({
-              ...turn,
-              copyId: randomUUID(),
-            }));
-            if (inheritedTurns.length) {
-              await tx.message.createMany({
-                data: inherited.flatMap((turn, index) => [
-                  {
-                    id: turn.copyId,
-                    conversationId,
-                    sequence: index * 2 + 1,
-                    role: "USER" as const,
-                    content: turn.question,
-                  },
-                  {
-                    id: randomUUID(),
-                    conversationId,
-                    sequence: index * 2 + 2,
-                    role: "ASSISTANT" as const,
-                    content: turn.answer,
-                    inherited: true,
-                    inheritedReasoningEffort: turn.effort,
-                    inheritedModelId: turn.model,
-                  },
-                ]),
+            firstSequence = 1;
+            if (input.fork) {
+              const anchor = await forkAnchor(tx, input.ownerId, input.fork);
+              const inherited = await copyForkHistory(
+                tx,
+                input.ownerId,
+                input.fork,
+                anchor,
+                conversationId,
+              );
+              firstSequence += inherited * 2;
+              await tx.conversation.update({
+                where: { id: conversationId },
+                data: { nextMessageSequence: firstSequence + 2 },
               });
-              for (const turn of inherited) {
-                const refs = await tx.messageImage.findMany({
-                  where: { messageId: turn.id, ownerId: input.ownerId },
-                });
-                const messageId = turn.copyId;
-                if (messageId && refs.length)
-                  await tx.messageImage.createMany({
-                    data: refs.map((ref) => ({
-                      ...ref,
-                      messageId,
-                      conversationId,
-                    })),
-                  });
-              }
             }
           }
           const target = input.regenerateAssistantId

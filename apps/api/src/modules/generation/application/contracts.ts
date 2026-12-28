@@ -51,6 +51,7 @@ export interface ProviderRequest extends Omit<GenerationRequest, "messages"> {
 
 export interface ModelCapabilities {
   readonly streaming: boolean;
+  readonly contextWindowTokens?: number;
   readonly inputModalities: readonly ("text" | "image")[];
   readonly thinking: ReasoningCapability;
 }
@@ -86,6 +87,7 @@ export type ProviderEvent =
 
 export interface AIProvider {
   readonly id: string;
+  outputTokenBudget?(modelId: string, effort?: ReasoningEffort): number;
   stream(
     input: ProviderRequest & { readonly signal: AbortSignal },
   ): AsyncIterable<unknown>;

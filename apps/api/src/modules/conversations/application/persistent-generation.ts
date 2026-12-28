@@ -13,6 +13,7 @@ import type {
   GenerationSession,
 } from "../../generation/application/generation-engine.js";
 import { PersistenceError } from "./contracts.js";
+import { historicalImageNotice, recentContext } from "./context-window.js";
 import type {
   AcceptedRun,
   ConversationRepository,
@@ -156,12 +157,37 @@ export class PersistentGeneration {
       ReturnType<ConversationRepository["completedContext"]>
     > = [];
     let text = submittedText;
-    let images: PromptImage[] = [];
+    let replayImageNotice = false;
     const contextStarted = performance.now();
     let imageLoadingMs = 0;
     const recordImageLoad = (durationMs: number) => {
       imageLoadingMs += durationMs;
     };
+    let images: PromptImage[] = [];
+    if (ids.length) {
+      const imageStarted = performance.now();
+      images =
+        (await this.repository.resolveImages?.(
+          ownerId,
+          ids,
+          fork?.messageId,
+        )) ?? [];
+      recordImageLoad(performance.now() - imageStarted);
+    }
+    const latestPrompt = () => ({
+      role: "user" as const,
+      content:
+        replayImageNotice &&
+        text.length + historicalImageNotice.length <=
+          this.limits.maxMessageChars
+          ? text + historicalImageNotice
+          : text,
+      ...(images.length ? { images } : {}),
+    });
+    const modelBudget = this.engine.contextBudget(
+      body.modelId,
+      reasoningEffort,
+    );
     if (conversationId) {
       try {
         const target =
@@ -176,19 +202,29 @@ export class PersistentGeneration {
           throw new GenerationError("CONVERSATION_NOT_FOUND");
         if (target) {
           text = target.content;
-          const imageStarted = performance.now();
-          images =
-            (await this.repository.regenerationImages?.(
-              ownerId,
-              target.userMessageId,
-            )) ?? [];
-          recordImageLoad(performance.now() - imageStarted);
+          if (modelBudget.supportsImages) {
+            const imageStarted = performance.now();
+            images =
+              (await this.repository.regenerationImages?.(
+                ownerId,
+                target.userMessageId,
+              )) ?? [];
+            recordImageLoad(performance.now() - imageStarted);
+          } else {
+            replayImageNotice = target.hasImages === true;
+          }
         }
+        const selectContext = recentContext(
+          latestPrompt(),
+          this.limits,
+          modelBudget,
+        );
         history = fork
           ? ((await this.repository.forkContext?.(
               ownerId,
               fork,
               recordImageLoad,
+              selectContext,
             )) ?? null)
           : await this.repository.completedContext(
               ownerId,
@@ -196,6 +232,7 @@ export class PersistentGeneration {
               this.limits.maxMessages - 1,
               target?.userSequence,
               recordImageLoad,
+              selectContext,
             );
       } catch (error: unknown) {
         if (error instanceof GenerationError) throw error;
@@ -205,28 +242,13 @@ export class PersistentGeneration {
           : new GenerationError("STORAGE_UNAVAILABLE");
       }
       if (!history) throw new GenerationError("CONVERSATION_NOT_FOUND");
-    }
-    if (ids.length) {
-      const imageStarted = performance.now();
-      images =
-        (await this.repository.resolveImages?.(
-          ownerId,
-          ids,
-          fork?.messageId,
-        )) ?? [];
-      recordImageLoad(performance.now() - imageStarted);
+    } else {
+      recentContext(latestPrompt(), this.limits, modelBudget);
     }
     const request = {
       modelId: body.modelId,
       reasoningEffort,
-      messages: [
-        ...(history ?? []),
-        {
-          role: "user" as const,
-          content: text,
-          ...(images.length ? { images } : {}),
-        },
-      ],
+      messages: [...(history ?? []), latestPrompt()],
     };
     try {
       parseGenerationRequest(request, this.limits);

@@ -48,7 +48,12 @@ export type GenerationState =
   | { status: "idle" }
   | { status: "submitting" | "streaming" | "cancelling"; messageId: string }
   | { status: "completed" | "cancelled"; messageId: string }
-  | { status: "failed"; messageId: string; reason: string };
+  | {
+      status: "failed";
+      messageId: string;
+      reason: string;
+      code?: "IMAGE_INPUT_UNAVAILABLE";
+    };
 
 export type ChatEvent =
   | {
@@ -105,7 +110,10 @@ export interface ChatModel {
 
 /** Product-safe transport errors only; never include upstream response text. */
 export class ChatServiceFailure extends Error {
-  constructor(message: string) {
+  constructor(
+    message: string,
+    readonly code?: "IMAGE_INPUT_UNAVAILABLE",
+  ) {
     super(message);
     this.name = "ChatServiceFailure";
   }

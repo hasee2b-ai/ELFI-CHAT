@@ -69,6 +69,7 @@ export function createSenseNovaCatalog(
     enableFlash && authenticatedImages && region === "international"
       ? {
           streaming: true,
+          contextWindowTokens: 1_000_000,
           // ELFI CHAT rollout restriction pending application-path image verification.
           inputModalities: ["text"],
           thinking: {

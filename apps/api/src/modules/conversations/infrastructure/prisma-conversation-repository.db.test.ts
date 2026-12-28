@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { PersistenceError } from "../application/contracts.js";
 import { PrincipalLease } from "./principal-lease.js";
 import pg from "pg";
@@ -8,6 +8,18 @@ import { PrismaConversationRepository } from "./prisma-conversation-repository.j
 import { PrismaImageStore } from "./prisma-image-store.js";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "../../../generated/prisma/index.js";
+import { PersistentGeneration } from "../application/persistent-generation.js";
+import { GenerationEngine } from "../../generation/application/generation-engine.js";
+import { localGenerationLimits } from "../../generation/application/local-resource-policy.js";
+import { LocalAdmission } from "../../generation/infrastructure/local-admission.js";
+import { SenseNovaAdapter } from "../../generation/infrastructure/sensenova-adapter.js";
+import {
+  createSenseNovaCatalog,
+  flash,
+  flashLite,
+} from "../../generation/infrastructure/sensenova-catalog.js";
+import { assistantBehavior } from "../../generation/application/assistant-behavior.js";
+import { historicalImageNotice } from "../application/context-window.js";
 
 const databaseUrl = process.env.TEST_DATABASE_URL ?? "";
 const repositories: PrismaConversationRepository[] = [];
@@ -37,6 +49,64 @@ function submission(
   };
 }
 
+function providerFixture(repository: PrismaConversationRepository) {
+  const fetcher = vi.fn<typeof fetch>(
+    async () =>
+      new Response(
+        'data: {"choices":[{"delta":{"content":"Fixture continuation"}}]}\n\ndata: [DONE]\n\n',
+        { headers: { "content-type": "text/event-stream" } },
+      ),
+  );
+  const { catalog } = createSenseNovaCatalog(
+    flashLite,
+    "international",
+    true,
+    true,
+  );
+  const provider = new SenseNovaAdapter(
+    "fixture",
+    [flashLite, flash],
+    "international",
+    fetcher,
+    {
+      [flashLite]: { standard: 2000, highMax: 2000 },
+      [flash]: { standard: 4096, highMax: 8192 },
+    },
+  );
+  const engine = new GenerationEngine(
+    provider,
+    catalog,
+    new LocalAdmission(localGenerationLimits),
+    localGenerationLimits,
+  );
+  const service = new PersistentGeneration(
+    repository,
+    engine,
+    localGenerationLimits,
+    true,
+  );
+  return {
+    service,
+    fetcher,
+    async run(ownerId: string, request: Record<string, unknown>) {
+      const { session, persistence } = await service.begin(
+        request,
+        ownerId,
+        randomUUID(),
+      );
+      let accepted;
+      for await (const event of session.events()) {
+        const observed = await persistence.observe(event, session.status);
+        if (observed.type === "run.started") accepted = observed;
+      }
+      return {
+        payload: JSON.parse(String(fetcher.mock.lastCall?.[1]?.body)),
+        accepted,
+      };
+    },
+  };
+}
+
 afterEach(async () => {
   await Promise.all(
     repositories.splice(0).map((repository) => repository.close()),
@@ -46,6 +116,311 @@ afterEach(async () => {
 describe.skipIf(!databaseUrl)(
   "isolated PostgreSQL conversation repository",
   () => {
+    it("sends the last fifteen canonical pairs for follow-ups, regeneration and independent edits", async () => {
+      const { repository, ownerId } = await fixture();
+      const other = await fixture();
+      const questions = Array.from(
+        { length: 18 },
+        (_, i) => `Fixture turn ${i}`,
+      );
+      questions[5] = "My name is Avery.";
+      questions[6] = "Use numbered lists in this conversation.";
+      questions[7] =
+        "Write a TypeScript function that sorts the fixture results.";
+      questions[8] = "Why does that comparator work?";
+      const answers = questions.map((_, i) => `Fixture answer ${i}`);
+      answers[7] = "Use results.sort((a, b) => a.score - b.score).";
+      const messageIds = [];
+      let conversationId: string | undefined;
+      for (const [index, text] of questions.entries()) {
+        const input = {
+          ...submission(ownerId, { conversationId, modelId: flashLite }),
+          text,
+        };
+        const run = await repository.accept(input);
+        conversationId = run.conversationId;
+        messageIds.push(run.userMessageId);
+        await repository.finish({
+          runId: input.runId,
+          status: "COMPLETED",
+          content: answers[index] ?? "",
+          totalDurationMs: 1,
+        });
+        if (index === 8) {
+          const attempt = {
+            ...submission(ownerId, { conversationId }),
+            regenerateAssistantId: run.assistantMessageId,
+          };
+          await repository.accept(attempt);
+          await repository.finish({
+            runId: attempt.runId,
+            status: "CANCELLED",
+            content: "Exclude this partial answer",
+            totalDurationMs: 1,
+          });
+        }
+      }
+      const app = providerFixture(repository);
+      const text =
+        "Use my name and format preference to explain the comparator again.";
+      const request = {
+        conversationId,
+        modelId: flash,
+        text,
+        reasoningEffort: "high",
+      };
+      await expect(
+        app.service.begin(request, other.ownerId, randomUUID()),
+      ).rejects.toMatchObject({ code: "CONVERSATION_NOT_FOUND" });
+      expect(app.fetcher).not.toHaveBeenCalled();
+      const first = await app.run(ownerId, request);
+      const expected = (start: number, end: number, content: string) => [
+        assistantBehavior,
+        ...questions.slice(start, end).flatMap((question, index) => [
+          { role: "user", content: question },
+          { role: "assistant", content: answers[start + index] },
+        ]),
+        { role: "user", content },
+      ];
+      expect(first.payload).toMatchObject({
+        model: flash,
+        max_tokens: 8192,
+        messages: expected(3, 18, text),
+      });
+      const retry = await app.run(ownerId, {
+        conversationId,
+        modelId: flashLite,
+        regenerateAssistantId: first.accepted?.assistantMessageId,
+        reasoningEffort: "medium",
+      });
+      expect(retry.payload).toMatchObject({
+        model: flashLite,
+        max_tokens: 2000,
+        messages: expected(3, 18, text),
+      });
+      const edited = await app.run(ownerId, {
+        conversationId,
+        modelId: flash,
+        editUserMessageId: messageIds[17],
+        text: "Edited fork prompt",
+        reasoningEffort: "low",
+      });
+      expect(edited.payload).toMatchObject({
+        model: flash,
+        max_tokens: 4096,
+        messages: expected(2, 17, "Edited fork prompt"),
+      });
+      if (!conversationId || !edited.accepted?.conversationId)
+        throw new Error("Missing conversation fixture");
+      const forked = await repository.get(
+        ownerId,
+        edited.accepted.conversationId,
+        50,
+      );
+      expect(forked?.messages).toHaveLength(36);
+      expect(forked?.messages[0]?.content).toBe(questions[0]);
+      expect(
+        (await repository.get(ownerId, conversationId, 50))?.messages,
+      ).toHaveLength(40);
+    });
+
+    it("projects mixed-model fork history as text and restores its original image when switching back", async () => {
+      const { repository, ownerId } = await fixture();
+      const other = await fixture();
+      const client = new PrismaClient({
+        adapter: new PrismaPg({ connectionString: databaseUrl }),
+      });
+      try {
+        const image = await new PrismaImageStore(client).stage(ownerId, {
+          filename: "context.png",
+          mediaType: "image/png",
+          bytes: Uint8Array.of(1, 2, 3),
+          size: 3,
+          width: 1,
+          height: 1,
+        });
+        if (!image) throw new Error("Missing fixture image");
+        const app = providerFixture(repository);
+        await expect(
+          app.service.begin(
+            {
+              text: "Incompatible new image",
+              modelId: flash,
+              attachmentIds: [image.id],
+            },
+            ownerId,
+            randomUUID(),
+          ),
+        ).rejects.toMatchObject({ code: "IMAGE_INPUT_UNAVAILABLE" });
+        expect(app.fetcher).not.toHaveBeenCalled();
+        const first = { ...submission(ownerId), attachmentIds: [image.id] };
+        const source = await repository.accept(first);
+        await repository.finish({
+          runId: first.runId,
+          status: "COMPLETED",
+          content: "The fixture image has a blue circle.",
+          totalDurationMs: 1,
+        });
+        const second = submission(ownerId, {
+          conversationId: source.conversationId,
+        });
+        const editTarget = await repository.accept(second);
+        await repository.finish({
+          runId: second.runId,
+          status: "COMPLETED",
+          content: "Excluded branch answer",
+          totalDurationMs: 1,
+        });
+        const edit = {
+          conversationId: source.conversationId,
+          editUserMessageId: editTarget.userMessageId,
+          text: "Follow up on the earlier image",
+          reasoningEffort: "none",
+        };
+        await expect(
+          app.service.begin(
+            { ...edit, modelId: flash },
+            other.ownerId,
+            randomUUID(),
+          ),
+        ).rejects.toMatchObject({ code: "CONVERSATION_NOT_FOUND" });
+        expect(app.fetcher).not.toHaveBeenCalled();
+        const fork = await app.run(ownerId, { ...edit, modelId: flash });
+        const textHistory = [
+          assistantBehavior,
+          { role: "user", content: first.text + historicalImageNotice },
+          {
+            role: "assistant",
+            content: "The fixture image has a blue circle.",
+          },
+          { role: "user", content: edit.text },
+        ];
+        expect(fork.payload.messages).toEqual(textHistory);
+        expect(fork.payload.messages[1].content).toContain(
+          "Use prior descriptions when sufficient. Acknowledge unknown visual details without guessing. If inspection is needed, suggest switching to Flash Lite in this chat only if the original is still in its eligible context. Do not suggest uploading to the selected model.",
+        );
+        if (!fork.accepted?.conversationId) throw new Error("Missing fork");
+        const forkId = fork.accepted.conversationId;
+        await expect(
+          app.service.begin(
+            { ...edit, conversationId: forkId, modelId: flash },
+            ownerId,
+            randomUUID(),
+          ),
+        ).rejects.toMatchObject({ code: "CONVERSATION_NOT_FOUND" });
+        expect(app.fetcher).toHaveBeenCalledOnce();
+        const retry = await app.run(ownerId, {
+          conversationId: forkId,
+          modelId: flash,
+          regenerateAssistantId: fork.accepted.assistantMessageId,
+        });
+        expect(retry.payload.messages).toEqual(textHistory);
+        const followUp = "Check the blue circle against the image.";
+        const restored = await app.run(ownerId, {
+          conversationId: forkId,
+          modelId: flashLite,
+          text: followUp,
+        });
+        expect(restored.payload.messages).toEqual([
+          assistantBehavior,
+          {
+            role: "user",
+            content: [
+              { type: "text", text: first.text },
+              {
+                type: "image_url",
+                image_url: { url: "data:image/png;base64,AQID" },
+              },
+            ],
+          },
+          {
+            role: "assistant",
+            content: "The fixture image has a blue circle.",
+          },
+          { role: "user", content: edit.text },
+          { role: "assistant", content: "Fixture continuation" },
+          { role: "user", content: followUp },
+        ]);
+        const stored = await repository.get(ownerId, forkId, 50);
+        expect(stored?.messages[0]).toMatchObject({
+          content: first.text,
+          images: [{ id: image.id, filename: "context.png" }],
+        });
+        expect(
+          (await repository.get(ownerId, source.conversationId, 50))?.messages,
+        ).toHaveLength(4);
+      } finally {
+        await client.$disconnect();
+      }
+    });
+
+    it("regenerates a saved image prompt as text for Flash and reuses its bytes for Flash Lite", async () => {
+      const { repository, ownerId } = await fixture();
+      const client = new PrismaClient({
+        adapter: new PrismaPg({ connectionString: databaseUrl }),
+      });
+      try {
+        const image = await new PrismaImageStore(client).stage(ownerId, {
+          filename: "retry.png",
+          mediaType: "image/png",
+          bytes: Uint8Array.of(4, 5, 6),
+          size: 3,
+          width: 1,
+          height: 1,
+        });
+        if (!image) throw new Error("Missing retry image");
+        const input = {
+          ...submission(ownerId, { modelId: flashLite }),
+          attachmentIds: [image.id],
+        };
+        const source = await repository.accept(input);
+        await repository.finish({
+          runId: input.runId,
+          status: "COMPLETED",
+          content: "Initial image answer",
+          totalDurationMs: 1,
+        });
+        const app = providerFixture(repository);
+        const retry = {
+          conversationId: source.conversationId,
+          regenerateAssistantId: source.assistantMessageId,
+        };
+        const first = await app.run(ownerId, { ...retry, modelId: flash });
+        expect(first.payload.messages).toEqual([
+          assistantBehavior,
+          { role: "user", content: input.text + historicalImageNotice },
+        ]);
+        const second = await app.run(ownerId, {
+          ...retry,
+          modelId: flashLite,
+          regenerateAssistantId: first.accepted?.assistantMessageId,
+        });
+        expect(second.payload.messages).toEqual([
+          assistantBehavior,
+          {
+            role: "user",
+            content: [
+              { type: "text", text: input.text },
+              {
+                type: "image_url",
+                image_url: { url: "data:image/png;base64,BAUG" },
+              },
+            ],
+          },
+        ]);
+        const restored = await repository.get(
+          ownerId,
+          source.conversationId,
+          50,
+        );
+        expect(
+          restored?.messages.filter((message) => message.role === "user"),
+        ).toMatchObject([{ content: input.text, images: [{ id: image.id }] }]);
+      } finally {
+        await client.$disconnect();
+      }
+    });
+
     it("keeps image links owner-scoped and preserves a fork reference after source deletion", async () => {
       const { repository, ownerId } = await fixture();
       const other = await fixture();

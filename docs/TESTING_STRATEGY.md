@@ -1,5 +1,7 @@
 # ELFI CHAT testing strategy and quality gates
 
+Phase 11B context fixtures exercise exact provider request bodies for follow-ups, retries, model changes and edit forks. Database tests verify inherited image references, complete stored history and conditional Flash Lite guidance in a text-only request. Unit cases cover whole-turn and budget boundaries, including omitted notices when attachments are missing or outside the window. The [compatibility record](PHASE11B_CONTEXT_AND_VERCEL.md) distinguishes the owner's live context acceptance from deterministic tests and future hosted verification.
+
 Phase 11A covers bounded server-side override validation, policy defaults, production activation guards, per-model output mapping via the fixture provider, and the durable rolling ceiling when historical admissions exceed a lowered limit. The isolated database suite verifies that rejected work retains existing ledger rows and never dispatches to the provider. See the [Phase 11A policy record](PHASE11A_PRODUCTION_POLICIES.md).
 
 Phase 10.1 exercises the public page from a production build with responsive reflow, keyboard interaction, theme persistence, local asset delivery, and axe checks. The account QA fixture verifies conditional enrollment links and the protected workspace redirect. Standalone workspace tests use an opt-in fixture route, and the private session restoration cases retain their own QA suite. See the [landing page verification record](PHASE10_1_LANDING_PAGE.md).

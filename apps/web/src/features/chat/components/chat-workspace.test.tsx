@@ -9,12 +9,57 @@ import {
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ChatService } from "../types";
+import { ChatServiceFailure } from "../types";
 import { ChatWorkspace } from "./chat-workspace";
 
 describe("chat workspace boundary", () => {
   afterEach(() => {
     cleanup();
     vi.restoreAllMocks();
+  });
+  it("clears an obsolete attachment rejection on a compatible model change and keeps the draft", async () => {
+    const submit = vi
+      .fn()
+      .mockRejectedValue(
+        new ChatServiceFailure(
+          "Remove the attached images or select a model that accepts images.",
+          "IMAGE_INPUT_UNAVAILABLE",
+        ),
+      );
+    render(
+      <ChatWorkspace
+        resetVersion={0}
+        service={{ submit }}
+        models={[
+          {
+            id: "flash",
+            name: "Flash",
+            preview: false,
+            thinking: { kind: "unverified" },
+          },
+          {
+            id: "lite",
+            name: "Flash Lite",
+            preview: false,
+            imageInput: true,
+            thinking: { kind: "unverified" },
+          },
+        ]}
+      />,
+    );
+    const draft = screen.getByRole("textbox", { name: "Message ELFI CHAT" });
+    fireEvent.change(draft, { target: { value: "Question to keep" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+    expect((await screen.findByRole("alert")).textContent).toContain(
+      "Your draft was kept.",
+    );
+    const option = screen.getByText("Flash Lite", { exact: true });
+    const menu = option.closest('[role="menu"]');
+    if (!menu) throw new Error("Missing model menu");
+    Object.defineProperty(menu, "hidePopover", { value: vi.fn() });
+    fireEvent.click(option);
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(draft).toHaveProperty("value", "Question to keep");
   });
   it("keeps the composer honest without a generation service", () => {
     render(<ChatWorkspace resetVersion={0} />);

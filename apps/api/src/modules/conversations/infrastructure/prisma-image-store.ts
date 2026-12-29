@@ -23,6 +23,41 @@ export async function reclaimImages(
   });
 }
 
+export async function storeImage(
+  db: Prisma.TransactionClient,
+  ownerId: string,
+  image: {
+    filename: string;
+    mediaType: string;
+    width: number;
+    height: number;
+    size: number;
+    bytes: Uint8Array<ArrayBuffer>;
+  },
+) {
+  await reclaimImages(db, ownerId);
+  const stored = await db.imageAttachment.aggregate({
+    where: { ownerId },
+    _sum: { size: true },
+    _count: true,
+  });
+  if (
+    (stored._sum.size ?? 0) + image.size > imageLimits.accountBytes ||
+    stored._count >= 256
+  )
+    return null;
+  return db.imageAttachment.create({
+    data: {
+      ...image,
+      id: randomUUID(),
+      ownerId,
+      digest: createHash("sha256").update(image.bytes).digest("hex"),
+      expiresAt: new Date(Date.now() + imageLimits.draftLifetimeMs),
+    },
+    select: { id: true, filename: true },
+  });
+}
+
 export async function selectedImages(
   db: Prisma.TransactionClient,
   ownerId: string,
@@ -74,27 +109,7 @@ export class PrismaImageStore {
   ) {
     return this.client.$transaction(async (db) => {
       await lockAttachmentOwner(db, ownerId);
-      await reclaimImages(db, ownerId);
-      const stored = await db.imageAttachment.aggregate({
-        where: { ownerId },
-        _sum: { size: true },
-        _count: true,
-      });
-      if (
-        (stored._sum.size ?? 0) + image.size > imageLimits.accountBytes ||
-        stored._count >= 256
-      )
-        return null;
-      return db.imageAttachment.create({
-        data: {
-          ...image,
-          id: randomUUID(),
-          ownerId,
-          digest: createHash("sha256").update(image.bytes).digest("hex"),
-          expiresAt: new Date(Date.now() + imageLimits.draftLifetimeMs),
-        },
-        select: { id: true, filename: true },
-      });
+      return storeImage(db, ownerId, image);
     });
   }
 
@@ -123,13 +138,13 @@ export class PrismaImageStore {
     });
   }
 
-  async cleanup() {
+  async cleanup(ownerLimit = 16) {
     const owners = await this.client.$queryRaw<{ ownerId: string }[]>`
       SELECT DISTINCT "ownerId" FROM (
         SELECT "ownerId" FROM "ImageAttachment"
         WHERE "expiresAt" <= statement_timestamp()
         ORDER BY "expiresAt" LIMIT 256
-      ) AS candidates ORDER BY "ownerId" LIMIT 16
+      ) AS candidates ORDER BY "ownerId" LIMIT ${ownerLimit}
     `;
     let removed = 0;
     for (const { ownerId } of owners) {

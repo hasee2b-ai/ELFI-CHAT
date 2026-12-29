@@ -1,12 +1,6 @@
 import { headers } from "next/headers";
 import { parseSession } from "./client";
-
-function apiOrigin(): string {
-  const port = process.env.ELFI_AUTH_API_PORT ?? "4000";
-  if (!/^[1-9]\d{0,4}$/.test(port) || Number(port) > 65535)
-    throw new Error("Invalid account API port");
-  return `http://127.0.0.1:${port}`;
-}
+import { accountBackendRequest } from "./remote-relay";
 
 export async function serverSessionCookie() {
   const cookie = (await headers()).get("cookie") ?? "";
@@ -27,12 +21,13 @@ export async function serverSession(selected?: string) {
   const cookie = selected ?? (await serverSessionCookie());
   if (!cookie) return null;
   try {
-    const response = await fetch(apiOrigin() + "/v1/auth/session", {
-      headers: { Cookie: cookie },
-      cache: "no-store",
-      redirect: "error",
-      signal: AbortSignal.timeout(2500),
-    });
+    const response = await accountBackendRequest(
+      "/v1/auth/session",
+      { Cookie: cookie },
+      {
+        signal: AbortSignal.timeout(2500),
+      },
+    );
     if (response.status === 401) return null;
     const session = response.ok && parseSession(await response.json());
     return session || "unavailable";
@@ -43,11 +38,13 @@ export async function serverSession(selected?: string) {
 
 export async function registrationEnabled(): Promise<boolean> {
   try {
-    const response = await fetch(apiOrigin() + "/v1/auth/registration", {
-      cache: "no-store",
-      redirect: "error",
-      signal: AbortSignal.timeout(2500),
-    });
+    const response = await accountBackendRequest(
+      "/v1/auth/registration",
+      {},
+      {
+        signal: AbortSignal.timeout(2500),
+      },
+    );
     const value: unknown = response.ok && (await response.json());
     return Boolean(
       value &&

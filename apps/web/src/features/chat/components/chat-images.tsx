@@ -1,10 +1,19 @@
 "use client";
 
-import { useEffect, useId, useRef, useState } from "react";
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+} from "react";
 
 import type { ChatImage } from "../types";
 
 const maxBytes = 5 * 1024 * 1024;
+const chunkBytes = 2 * 1024 * 1024;
+export const ChunkedImageUploads = createContext(false);
 export const retainedImagesNotice =
   "Remove the draft images or switch to Flash Lite to send this message.";
 const path = (id: string) => `/v1/attachments/${id}`;
@@ -35,7 +44,77 @@ function discard(id: string) {
   }).catch(() => undefined);
 }
 
+async function uploadChunks(file: File, signal: AbortSignal) {
+  const post = (
+    path: string,
+    body: string | Blob,
+    contentType: string,
+    requestSignal: AbortSignal,
+  ) =>
+    imageRequest(path, {
+      method: "POST",
+      body,
+      signal: requestSignal,
+      headers: { "Content-Type": contentType, "X-Elfi-Request": "1" },
+    });
+  const json = (path: string, body: object, requestSignal = signal) =>
+    post(path, JSON.stringify(body), "application/json", requestSignal);
+  const initialized = await json("/v1/uploads", {
+    filename: file.name.slice(0, 120).toWellFormed(),
+    size: file.size,
+  });
+  if (!initialized.ok) throw new Error("Upload initialization failed");
+  const value: unknown = await initialized.json();
+  if (
+    !value ||
+    typeof value !== "object" ||
+    !("data" in value) ||
+    !value.data ||
+    typeof value.data !== "object" ||
+    !("id" in value.data) ||
+    typeof value.data.id !== "string" ||
+    !/^[a-f0-9-]{36}$/.test(value.data.id)
+  )
+    throw new Error("Invalid upload session");
+  const base = "/v1/uploads/" + value.data.id;
+  let finalized = false;
+  try {
+    for (let offset = 0; offset < file.size; offset += chunkBytes) {
+      const send = () =>
+        post(
+          `${base}/chunks/${offset / chunkBytes}`,
+          file.slice(offset, offset + chunkBytes),
+          "application/octet-stream",
+          signal,
+        );
+      const result = await send().catch(() => {
+        signal.throwIfAborted();
+        return send();
+      });
+      if (!result.ok) throw new Error("Image chunk failed");
+    }
+    const finish = async () => {
+      const response = await json(base + "/finalize", {});
+      if (!response.ok) return null;
+      return { data: (await response.json()) as unknown };
+    };
+    const result = await finish().catch(() => {
+      signal.throwIfAborted();
+      return finish();
+    });
+    if (result === null) throw new Error("Image finalization failed");
+    finalized = true;
+    return result.data;
+  } finally {
+    if (!finalized)
+      void json(base + "/cancel", {}, AbortSignal.timeout(5000)).catch(
+        () => undefined,
+      );
+  }
+}
+
 export function useImageDraft() {
+  const chunked = useContext(ChunkedImageUploads);
   const [items, setItems] = useState<Draft[]>([]);
   const [error, setError] = useState("");
   const current = useRef<Draft[]>([]);
@@ -92,20 +171,24 @@ export function useImageDraft() {
       ]);
       void (async () => {
         try {
-          const response = await imageRequest("/v1/attachments", {
-            method: "POST",
-            body: file,
-            signal: controller.signal,
-            headers: {
-              "Content-Type": "application/octet-stream",
-              "X-Elfi-Request": "1",
-              "X-Elfi-Filename": encodeURIComponent(
-                file.name.slice(0, 120).toWellFormed(),
-              ),
-            },
-          });
-          if (!response.ok) throw new Error("Upload failed");
-          const raw: unknown = await response.json();
+          const response = chunked
+            ? null
+            : await imageRequest("/v1/attachments", {
+                method: "POST",
+                body: file,
+                signal: controller.signal,
+                headers: {
+                  "Content-Type": "application/octet-stream",
+                  "X-Elfi-Request": "1",
+                  "X-Elfi-Filename": encodeURIComponent(
+                    file.name.slice(0, 120).toWellFormed(),
+                  ),
+                },
+              });
+          if (response && !response.ok) throw new Error("Upload failed");
+          const raw: unknown = response
+            ? await response.json()
+            : await uploadChunks(file, controller.signal);
           if (typeof raw !== "object" || raw === null || !("data" in raw))
             throw new Error("Invalid upload");
           const data = raw.data;

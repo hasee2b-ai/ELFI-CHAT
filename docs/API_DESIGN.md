@@ -1,5 +1,7 @@
 # ELFI CHAT API design
 
+The [Phase 11B.3 remote upload protocol](PHASE11B3_SECURE_RELAY_AND_UPLOADS.md#upload-protocol-and-lifecycle) adds owned upload initialization, raw 2 MiB chunks, finalization and cancellation.
+
 Phase 09 login and registration return AUTH_THROTTLED with HTTP 429 and a seconds-valued Retry-After when an attempt window is exhausted. PostgreSQL contention, full bucket shards, and unavailable throttle storage return AUTH_UNAVAILABLE with HTTP 503. The peer identity comes from the socket. Compressed JSON and form requests return 415. Image delivery returns IMAGE_READ_LIMIT with HTTP 429 during process-local read saturation.
 
 ## Phase 08D conversation interactions

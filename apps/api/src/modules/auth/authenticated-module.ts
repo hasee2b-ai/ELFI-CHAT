@@ -30,6 +30,7 @@ import type { AuthenticatedExecutor } from "./application/authenticated-executor
 import { PasswordHasher } from "./infrastructure/password-hasher.js";
 import { PrismaAuthRepository } from "./infrastructure/prisma-auth-repository.js";
 import { PrismaAuthThrottle } from "./infrastructure/prisma-auth-throttle.js";
+import { ImageUploadStore } from "./infrastructure/image-upload-store.js";
 import {
   AuthenticatedController,
   authenticatedServices,
@@ -87,6 +88,10 @@ export class AuthenticatedModule {
     const sessions = new PrismaAuthRepository(client);
     const throttle = new PrismaAuthThrottle(client);
     const images = new PrismaImageStore(client);
+    const uploads =
+      values.ELFI_AUTH_RELAY_MODE === "remote"
+        ? new ImageUploadStore(client)
+        : undefined;
     const executor: AuthenticatedExecutor | undefined = requestScoped
       ? new RequestScopedGeneration(
           client,
@@ -117,29 +122,32 @@ export class AuthenticatedModule {
       throw new Error("Authenticated services could not start safely.");
     }
     let runningCleanup: Promise<void> | undefined;
-    const cleanup = requestScoped
-      ? undefined
-      : setInterval(() => {
-          if (runningCleanup) return;
-          runningCleanup = Promise.allSettled([
-            images.cleanup(),
-            sessions.cleanup(),
-            throttle.cleanup(),
-          ]).then(([attachments, sessions, throttles]) => {
-            process.stdout.write(
-              JSON.stringify({
-                event: "auth_maintenance",
-                attachments:
-                  attachments.status === "fulfilled" ? attachments.value : null,
-                sessions:
-                  sessions.status === "fulfilled" ? sessions.value : null,
-                throttleBuckets:
-                  throttles.status === "fulfilled" ? throttles.value : null,
-              }) + "\n",
-            );
-            runningCleanup = undefined;
-          });
-        }, 60_000);
+    const cleanup =
+      requestScoped || uploads
+        ? undefined
+        : setInterval(() => {
+            if (runningCleanup) return;
+            runningCleanup = Promise.allSettled([
+              images.cleanup(),
+              sessions.cleanup(),
+              throttle.cleanup(),
+            ]).then(([attachments, sessions, throttles]) => {
+              process.stdout.write(
+                JSON.stringify({
+                  event: "auth_maintenance",
+                  attachments:
+                    attachments.status === "fulfilled"
+                      ? attachments.value
+                      : null,
+                  sessions:
+                    sessions.status === "fulfilled" ? sessions.value : null,
+                  throttleBuckets:
+                    throttles.status === "fulfilled" ? throttles.value : null,
+                }) + "\n",
+              );
+              runningCleanup = undefined;
+            });
+          }, 60_000);
     cleanup?.unref();
     const services: AuthenticatedServices = {
       auth: new Authentication(
@@ -152,6 +160,7 @@ export class AuthenticatedModule {
       ),
       client,
       images,
+      uploads,
       conversations: new PrismaConversationRepository(client),
       secure,
       registration,

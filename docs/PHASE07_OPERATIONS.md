@@ -1,6 +1,6 @@
 # Phase 07 authentication operations
 
-The existing Windows pilot stays on the persistent executor and its nine applied migrations. Use the approved pilot launcher for a restart. The migration commands below are historical setup steps. For Phase 11B.2, apply the tenth migration only through the disposable profiles in the [execution record](PHASE11B2_REQUEST_SCOPED_EXECUTION.md). Prisma migration status on the pilot should exit 1 with exactly `20261228000000_request_execution` pending.
+The existing Windows pilot stays on the persistent executor and its nine applied migrations. Use the approved pilot launcher for a restart. The migration commands below are historical setup steps. Use disposable [execution profiles](PHASE11B2_REQUEST_SCOPED_EXECUTION.md) and [relay/upload profiles](PHASE11B3_SECURE_RELAY_AND_UPLOADS.md) for the two pending migrations. Prisma migration status on the pilot should exit 1 with `20261228000000_request_execution` and `20261229000000_image_upload_sessions` pending.
 
 ## Windows loopback development
 

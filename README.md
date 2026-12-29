@@ -1,5 +1,7 @@
 # ELFI CHAT
 
+Phase 11B.3 adds local synthetic verification of authenticated remote ingress, same-origin streaming, and bounded private uploads. The existing pilot keeps nine applied migrations. See the [relay and upload record](docs/PHASE11B3_SECURE_RELAY_AND_UPLOADS.md).
+
 Phase 10 verifies the local release candidate through authenticated browser, accessibility, migration, and synthetic restore and load checks. The owner accepted it, including the workspace refresh correction. See the [Phase 10 QA record](docs/PHASE10_QUALITY_ASSURANCE.md).
 
 Phase 10.1 adds the public homepage at `/`, a shared split-screen account layout, and a borderless workspace with an account footer and a fully collapsible desktop sidebar. In the account composition, `/login` signs users in and `/app` opens their protected workspace. Registration remains conditional on the existing server policy. See the [Phase 10.1 audit record](docs/PHASE10_1_LANDING_PAGE.md).
@@ -32,7 +34,7 @@ Use Node.js 24 LTS, pnpm 12.29.0, Git, and Docker Desktop with Compose (WSL 2 on
 1. Copy `.env.example` to ignored `.env` and set a local PostgreSQL password. Copy `apps/api/.env.example` to ignored `apps/api/.env` and use the same password in `DATABASE_URL`. The web app requires no public environment variable.
 2. Run `pnpm install --frozen-lockfile`.
 3. Run `docker compose config --quiet`, then `docker compose up -d postgres` and `docker compose ps`. PostgreSQL 17.12 is exposed only on `127.0.0.1:55432` by default. Do not reset an existing volume casually.
-4. Review the migrations and run `pnpm db:validate` and `pnpm db:generate`. For a fresh disposable database, apply the migrations with `pnpm --filter @elfi-chat/api exec prisma migrate deploy` and verify with `pnpm --filter @elfi-chat/api exec prisma migrate status`. For the existing Windows pilot, use its approved launcher and leave `20261228000000_request_execution` pending.
+4. Review the migrations and run `pnpm db:validate` and `pnpm db:generate`. For a fresh disposable database, apply the migrations with `pnpm --filter @elfi-chat/api exec prisma migrate deploy` and verify with `pnpm --filter @elfi-chat/api exec prisma migrate status`. For the existing Windows pilot, use its approved launcher and leave the request-execution and upload-session migrations pending.
 
 For Phase 08E, see the [private image storage decision](docs/adr/0009-private-image-storage.md) and the [fixture and live verification boundaries](docs/TESTING_STRATEGY.md#phase-08e-fixtures). Use synthetic images in fixtures. A live image submission requires separate approval and consumes a normal admission.
 

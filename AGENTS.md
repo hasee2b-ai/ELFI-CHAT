@@ -1,5 +1,7 @@
 # ELFI CHAT engineering instructions
 
+Phase 11B.3 remote ingress requires a server-only relay credential and keeps user sessions and ownership independently enforced. Use the disposable upload profiles to exercise the remote topology and the two pending migrations. Keep both migrations pending on the Windows pilot and keep hosted identity trust disabled until its provenance is verified.
+
 Phase 11B.2 request-scoped execution is synthetic-only. Use its disposable PostgreSQL profiles and sealed local provider. Keep the persistent Windows pilot on its existing migration count until a separate developer database upgrade is approved. Never release uncertain dispatch based on lease expiry alone.
 
 Phase 09 account credential throttles use PostgreSQL across restarts and instances. Leave forwarded client address headers untrusted until a reviewed ingress exists. Keep production registration and paid inference disabled. Run performance checks on disposable synthetic databases.

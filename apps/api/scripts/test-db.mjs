@@ -19,8 +19,10 @@ if (
 )
   throw new Error("Database tests require a loopback PostgreSQL server");
 const requestUpgrade = process.argv.includes("--request-upgrade");
+const uploadUpgrade = process.argv.includes("--upload-upgrade");
+const uploadProfile = uploadUpgrade || process.argv.includes("--upload");
 const requestScoped =
-  requestUpgrade || process.argv.includes("--request-scoped");
+  uploadProfile || requestUpgrade || process.argv.includes("--request-scoped");
 const persistentBaseline = process.argv.includes("--persistent-baseline");
 const name = `${requestScoped ? "elfi_request_test_" : "elfi_phase07_test_"}${randomBytes(6).toString("hex")}`;
 const testUrl = new URL(source);
@@ -40,7 +42,9 @@ try {
       Object.entries(process.env).filter(
         ([key]) =>
           !requestScoped ||
-          (!/^SENSENOVA_/i.test(key) && !/^ELFI_AUTH_/i.test(key)),
+          (!/^SENSENOVA_/i.test(key) &&
+            !/^ELFI_(?:AUTH|RELAY)_/i.test(key) &&
+            key !== "NEXT_PUBLIC_ELFI_LOCAL_INFERENCE"),
       ),
     ),
     DATABASE_URL: testUrl.toString(),
@@ -50,6 +54,7 @@ try {
   const upgrade = process.argv.includes("--upgrade");
   const phase08Upgrade =
     requestUpgrade ||
+    uploadUpgrade ||
     persistentBaseline ||
     process.argv.includes("--upgrade-phase08");
   const modelsUpgrade =
@@ -70,7 +75,8 @@ try {
           imagesUpgrade,
           modelsUpgrade,
           phase08Upgrade,
-          requestUpgrade || persistentBaseline,
+          requestUpgrade || persistentBaseline || uploadUpgrade,
+          uploadUpgrade,
         )
       : undefined;
   if (!persistentBaseline) {
@@ -113,30 +119,41 @@ try {
   const readiness = process.argv.includes("--phase09-readiness");
   const verification = spawnSync(
     process.execPath,
-    requestScoped
-      ? ["--test", resolve(apiDirectory, "scripts/check-request-execution.mjs")]
-      : browser || qaBrowser
+    uploadProfile
+      ? [
+          "--test",
+          "--test-timeout=150000",
+          resolve(apiDirectory, "scripts/check-remote-relay.mjs"),
+        ]
+      : requestScoped
         ? [
-            resolve(rootDirectory, "node_modules/@playwright/test/cli.js"),
-            "test",
-            "-c",
-            qaBrowser ? "playwright.qa.config.ts" : "playwright.auth.config.ts",
+            "--test",
+            resolve(apiDirectory, "scripts/check-request-execution.mjs"),
           ]
-        : qaDrills
-          ? [resolve(apiDirectory, "scripts/check-phase10-release.mjs")]
-          : benchmark
-            ? [resolve(apiDirectory, "scripts/measure-phase09.mjs")]
-            : readiness
-              ? [resolve(apiDirectory, "scripts/check-phase09-readiness.mjs")]
-              : [
-                  resolve(rootDirectory, "node_modules/vitest/vitest.mjs"),
-                  "run",
-                  ...(persistentBaseline
-                    ? []
-                    : ["apps/api/src/modules/conversations"]),
-                  "apps/api/src/modules/auth",
-                  "--testTimeout=15000",
-                ],
+        : browser || qaBrowser
+          ? [
+              resolve(rootDirectory, "node_modules/@playwright/test/cli.js"),
+              "test",
+              "-c",
+              qaBrowser
+                ? "playwright.qa.config.ts"
+                : "playwright.auth.config.ts",
+            ]
+          : qaDrills
+            ? [resolve(apiDirectory, "scripts/check-phase10-release.mjs")]
+            : benchmark
+              ? [resolve(apiDirectory, "scripts/measure-phase09.mjs")]
+              : readiness
+                ? [resolve(apiDirectory, "scripts/check-phase09-readiness.mjs")]
+                : [
+                    resolve(rootDirectory, "node_modules/vitest/vitest.mjs"),
+                    "run",
+                    ...(persistentBaseline
+                      ? []
+                      : ["apps/api/src/modules/conversations"]),
+                    "apps/api/src/modules/auth",
+                    "--testTimeout=15000",
+                  ],
     { cwd: rootDirectory, env: environment, stdio: "inherit" },
   );
   passed = verification.status === 0;
@@ -161,6 +178,7 @@ async function seedBaseline(
   modelsUpgrade,
   phase08Upgrade,
   requestUpgrade,
+  uploadUpgrade,
 ) {
   const fixture = new pg.Client({ connectionString: url });
   const migrationNames = [
@@ -181,6 +199,7 @@ async function seedBaseline(
   if (phase08Upgrade)
     migrationNames.push("20261218000200_model_preferences_and_attribution");
   if (requestUpgrade) migrationNames.push("20261221000100_auth_throttle");
+  if (uploadUpgrade) migrationNames.push("20261228000000_request_execution");
   await fixture.connect();
   try {
     for (const migration of migrationNames) {

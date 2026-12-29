@@ -1,5 +1,7 @@
 # ELFI CHAT database design — Phase 06
 
+Phase 11B.3 adds `ImageUpload` and `ImageUploadChunk` for short-lived ownership, bounded claims, chunk ordering and completion receipts. The published Windows pilot remains at nine applied migrations. [Migration and rollback](PHASE11B3_SECURE_RELAY_AND_UPLOADS.md)
+
 Phase 09 creates AuthThrottleBucket and two indexes on the new table. Existing records and constraints are preserved. A pass removes at most 200 expired buckets. Shard-scoped serialization protects allocation. Session validity uses the database clock. Attachment maintenance selects from the 256 oldest expired candidates and processes up to 16 owners per pass with the existing owner lock and reference check.
 
 ## Phase 08D fork provenance and read paths

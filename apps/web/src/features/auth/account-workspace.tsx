@@ -5,13 +5,16 @@ import { WorkspaceShell } from "../../components/workspace-shell";
 import { WorkspaceLoading } from "../../components/workspace-loading";
 import { accountPost, announceAccountChange, parseSession } from "./client";
 import type { AccountSession } from "./client";
+import { ChunkedImageUploads } from "../chat/components/chat-images";
 
 export function AccountWorkspace({
   session,
   initialConversationId,
+  chunkedUploads = false,
 }: {
   session: AccountSession;
   initialConversationId?: string;
+  chunkedUploads?: boolean;
 }) {
   const content = useRef<HTMLDivElement>(null);
   const latestSession = useRef(session);
@@ -168,14 +171,16 @@ export function AccountWorkspace({
   return logout === "idle" ? (
     <>
       <div ref={content} className="account-workspace">
-        <WorkspaceShell
-          authenticated
-          initialConversationId={initialConversationId}
-          accountEmail={session.email}
-          onLogout={() => {
-            void signOut();
-          }}
-        />
+        <ChunkedImageUploads.Provider value={chunkedUploads}>
+          <WorkspaceShell
+            authenticated
+            initialConversationId={initialConversationId}
+            accountEmail={session.email}
+            onLogout={() => {
+              void signOut();
+            }}
+          />
+        </ChunkedImageUploads.Provider>
       </div>
       <div className="account-session-placeholder">
         <WorkspaceLoading

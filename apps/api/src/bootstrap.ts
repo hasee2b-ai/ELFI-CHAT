@@ -15,10 +15,15 @@ import {
   validateAuthStartup,
 } from "./modules/auth/infrastructure/auth-config.js";
 import { authBoundary } from "./modules/auth/presentation/auth-http.js";
+import {
+  relayCredential,
+  remoteIngress,
+} from "./modules/auth/presentation/remote-ingress.js";
 
 export async function bootstrap(execution?: ExecutionSettings) {
   const config = parseEnvironment(process.env);
   validateAuthStartup(config, process.env, execution !== undefined);
+  const relay = relayCredential(process.env, config);
   const logger = new ConsoleLogger({ json: true });
   const authEnabled = process.env.ELFI_AUTH_ENABLED === "true";
   const module = authEnabled
@@ -66,6 +71,7 @@ export async function bootstrap(execution?: ExecutionSettings) {
       next();
     },
   );
+  if (relay) app.use("/v1", remoteIngress(relay));
   if (authEnabled) app.use("/v1", authBoundary(config.webOrigin));
   app.use(json({ limit: "32kb", inflate: false }));
   app.use(urlencoded({ extended: false, limit: "32kb", inflate: false }));

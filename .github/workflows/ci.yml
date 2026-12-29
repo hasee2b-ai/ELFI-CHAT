@@ -59,9 +59,20 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm test
       - run: pnpm test:db
-      - run: pnpm build
-      - name: Install Chromium for the release smoke suite
+      - name: Request-scoped execution and nine-migration compatibility
+        timeout-minutes: 8
+        run: |
+          node apps/api/scripts/test-db.mjs --request-scoped
+          node apps/api/scripts/test-db.mjs --request-upgrade
+          node apps/api/scripts/test-db.mjs --persistent-baseline
+      - name: Install Chromium for relay and release verification
         run: pnpm exec playwright install --with-deps chromium
+      - name: Remote relay and private upload migration paths
+        timeout-minutes: 8
+        run: |
+          node apps/api/scripts/test-db.mjs --upload
+          node apps/api/scripts/test-db.mjs --upload-upgrade
+      - run: pnpm build
       - name: Authenticated browser and accessibility smoke suite
         run: pnpm test:e2e:qa
         env:

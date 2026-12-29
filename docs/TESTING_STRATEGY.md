@@ -2,7 +2,9 @@
 
 Phase 11B.2 exercises independent NestJS processes and connection failure on disposable PostgreSQL. Run `node apps/api/scripts/test-db.mjs --request-scoped`, `--request-upgrade`, and `--persistent-baseline` as the three profiles. Preserve the nine-migration developer database. See the [scope and failure matrix](PHASE11B2_REQUEST_SCOPED_EXECUTION.md).
 
-The owner passed 13 distinct synthetic scenarios on each request-scoped profile. GitHub Actions runs the standard application and database commands and the QA browser suite. The three explicit Phase 11B.2 profiles are local checkpoint gates and have no dedicated workflow step.
+The owner passed 13 distinct synthetic scenarios on each Phase 11B.2 request-scoped profile. Phase 11B.3 adds GitHub Actions steps for both request-scoped profiles, the nine-migration persistent profile and fresh and populated upload profiles. [Relay and upload verification](PHASE11B3_SECURE_RELAY_AND_UPLOADS.md)
+
+The owner independently accepted seven Phase 11B.3 scenarios on each disposable relay/upload profile, including Chromium login, exact-size upload and restored private viewing.
 
 Phase 11B context fixtures exercise exact provider request bodies for follow-ups, retries, model changes and edit forks. Database tests verify inherited image references, complete stored history and conditional Flash Lite guidance in a text-only request. Unit cases cover whole-turn and budget boundaries, including omitted notices when attachments are missing or outside the window. The [compatibility record](PHASE11B_CONTEXT_AND_VERCEL.md) distinguishes the owner's live context acceptance from deterministic tests and future hosted verification.
 

@@ -1,5 +1,7 @@
 # ELFI CHAT architecture
 
+[Phase 11B.3](PHASE11B3_SECURE_RELAY_AND_UPLOADS.md) adds an opt-in Node streaming relay, authenticated NestJS ingress, and durable bounded upload coordination. The Windows pilot continues using its loopback composition.
+
 The public Next.js root renders the marketing page from static content and local media. The account-enabled composition reads only the existing public registration availability flag to decide the CTA. Account sessions and private data remain behind `/app` and the existing relay. The protected-local composition still mounts its isolated workspace at `/`. The standalone workspace preview route is explicitly gated for the browser fixture and excluded from indexing. See the [Phase 10.1 routing record](PHASE10_1_LANDING_PAGE.md).
 
 The Phase 10 QA compositions start the built API and web code against disposable databases with a deterministic provider. The restore drill then uses a fresh executor on restored synthetic data. See [local verification and deployment boundaries](PHASE10_QUALITY_ASSURANCE.md).

@@ -26,6 +26,13 @@ import type {
 } from "../application/authentication.js";
 import type { AuthenticatedExecutor } from "../application/authenticated-executor.js";
 import { emptyBody, readSessionCookie, sessionCookie } from "./auth-http.js";
+import { throttlePeer } from "./remote-ingress.js";
+import {
+  uploadChunkBytes,
+  type ImageUploadStore,
+} from "../infrastructure/image-upload-store.js";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import { parseConversationUpdate } from "../../conversations/application/conversation-update.js";
 import {
   exportDisposition,
@@ -41,6 +48,7 @@ export interface AuthenticatedServices {
   auth: Authentication;
   client: PrismaClient;
   images: PrismaImageStore;
+  uploads?: ImageUploadStore;
   conversations: PrismaConversationRepository;
   secure: boolean;
   registration: boolean;
@@ -64,6 +72,7 @@ export class AuthenticatedController {
 
   @Post("attachments")
   async uploadImage(@Req() request: Request) {
+    if (this.services.uploads) throw notFound();
     const { principalId } = await this.identity(request);
     const size = Number(request.headers["content-length"]);
     if (
@@ -139,6 +148,141 @@ export class AuthenticatedController {
     }
   }
 
+  private uploadStore(id?: string) {
+    if (!this.services.uploads || (id !== undefined && !uuid.test(id)))
+      throw notFound();
+    return this.services.uploads;
+  }
+
+  @Post("uploads")
+  async createUpload(@Req() request: Request, @Body() body: unknown) {
+    const { principalId } = await this.identity(request);
+    const uploads = this.uploadStore();
+    if (
+      !body ||
+      typeof body !== "object" ||
+      Object.keys(body).length !== 2 ||
+      !("size" in body) ||
+      typeof body.size !== "number" ||
+      !Number.isSafeInteger(body.size) ||
+      body.size < 1 ||
+      body.size > imageLimits.fileBytes ||
+      !("filename" in body) ||
+      typeof body.filename !== "string" ||
+      body.filename.length > 240 ||
+      body.filename.includes("\0")
+    )
+      throw new AuthError(
+        400,
+        "INVALID_IMAGE",
+        "Choose a JPEG or PNG image up to 5 MiB.",
+      );
+    await this.services.images.cleanup(1);
+    return {
+      data: await uploads.create(
+        principalId,
+        body.size,
+        Buffer.from(body.filename).toString("utf8"),
+      ),
+    };
+  }
+
+  @Post("uploads/:id/chunks/:position")
+  @HttpCode(204)
+  async uploadChunk(
+    @Req() request: Request,
+    @Param("id") id: string,
+    @Param("position") position: string,
+  ) {
+    const { principalId } = await this.identity(request);
+    const uploads = this.uploadStore(id);
+    const size = Number(request.headers["content-length"]);
+    if (
+      !/^[0-2]$/.test(position) ||
+      !Number.isSafeInteger(size) ||
+      size < 1 ||
+      size > uploadChunkBytes ||
+      request.headers["transfer-encoding"] ||
+      request.headers["content-encoding"]
+    )
+      throw new AuthError(
+        413,
+        "INVALID_IMAGE",
+        "The image chunk is not allowed.",
+      );
+    if (this.uploadsInFlight >= 8)
+      throw new AuthError(
+        429,
+        "UPLOAD_LIMIT",
+        "Too many uploads. Try again shortly.",
+        2,
+      );
+    this.uploadsInFlight++;
+    const timeout = setTimeout(() => request.destroy(), 15_000);
+    try {
+      const bytes = Buffer.alloc(size);
+      let used = 0;
+      for await (const chunk of request as AsyncIterable<unknown>) {
+        if (!Buffer.isBuffer(chunk) || used + chunk.length > size)
+          throw new AuthError(
+            413,
+            "INVALID_IMAGE",
+            "The upload exceeded the image size limit.",
+          );
+        chunk.copy(bytes, used);
+        used += chunk.length;
+      }
+      if (used !== size)
+        throw new AuthError(400, "INVALID_IMAGE", "The upload was incomplete.");
+      await this.identity(request);
+      await uploads.put(principalId, id, Number(position), bytes);
+    } finally {
+      clearTimeout(timeout);
+      this.uploadsInFlight--;
+    }
+  }
+
+  @Post("uploads/:id/finalize")
+  async completeUpload(
+    @Req() request: Request,
+    @Param("id") id: string,
+    @Body() body: unknown,
+  ) {
+    const { principalId } = await this.identity(request);
+    emptyBody(body);
+    if (this.normalizationsInFlight >= 2)
+      throw new AuthError(
+        429,
+        "UPLOAD_LIMIT",
+        "Too many uploads. Try again shortly.",
+        2,
+      );
+    this.normalizationsInFlight++;
+    try {
+      return {
+        data: await this.uploadStore(id).finalize(principalId, id, () =>
+          this.identity(request),
+        ),
+      };
+    } finally {
+      this.normalizationsInFlight--;
+    }
+  }
+
+  private normalizationsInFlight = 0;
+
+  @Post("uploads/:id/cancel")
+  @HttpCode(204)
+  async cancelUpload(
+    @Req() request: Request,
+    @Param("id") id: string,
+    @Body() body: unknown,
+  ) {
+    const { principalId } = await this.identity(request);
+    emptyBody(body);
+    await this.uploadStore(id).cancel(principalId, id);
+  }
+
   @Get("attachments/:id")
   async image(
     @Req() request: Request,
@@ -167,6 +311,20 @@ export class AuthenticatedController {
       response.setHeader("X-Content-Type-Options", "nosniff");
       response.once("close", release);
       streaming = true;
+      if (this.services.uploads) {
+        response.type(image.mediaType);
+        const bytes = image.bytes;
+        await pipeline(
+          Readable.from(
+            (function* () {
+              for (let offset = 0; offset < bytes.length; offset += 64 * 1024)
+                yield bytes.subarray(offset, offset + 64 * 1024);
+            })(),
+          ),
+          response,
+        );
+        return;
+      }
       response
         .type(image.mediaType)
         .send(
@@ -240,10 +398,7 @@ export class AuthenticatedController {
   @HttpCode(202)
   async register(@Body() body: unknown, @Req() request: Request) {
     if (!this.services.registration) throw notFound();
-    await this.services.auth.register(
-      body,
-      request.socket.remoteAddress ?? "unknown",
-    );
+    await this.services.auth.register(body, throttlePeer(request));
     return { data: { message: "Registration request received." } };
   }
 
@@ -261,7 +416,7 @@ export class AuthenticatedController {
   ) {
     const { token, identity } = await this.services.auth.login(
       body,
-      request.socket.remoteAddress ?? "unknown",
+      throttlePeer(request),
       this.token(request),
     );
     response.setHeader(

@@ -43,6 +43,7 @@ export function AuthForm({
   const [theme, setTheme] = useState<Theme>("system");
   const [visible, setVisible] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [ready, setReady] = useState(false);
   const [message, setMessage] = useState("");
   const submission = useRef<AbortController | null>(null);
   useEffect(() => {
@@ -57,6 +58,7 @@ export function AuthForm({
     window.addEventListener("pageshow", restoreForm);
     queueMicrotask(() => {
       if (!mounted) return;
+      setReady(true);
       const current = document.documentElement.dataset.theme;
       if (current === "dark" || current === "light") setTheme(current);
     });
@@ -82,7 +84,7 @@ export function AuthForm({
 
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (submission.current) return;
+    if (!ready || submission.current) return;
     const form = event.currentTarget;
     const inputs = new FormData(form);
     const password = String(inputs.get("password") ?? "");
@@ -168,6 +170,7 @@ export function AuthForm({
         </span>
         <form
           className="auth-form"
+          method="post"
           onSubmit={(event) => {
             void submit(event);
           }}
@@ -223,7 +226,11 @@ export function AuthForm({
               {message}
             </p>
           )}
-          <button type="submit" className="auth-primary" disabled={busy}>
+          <button
+            type="submit"
+            className="auth-primary"
+            disabled={!ready || busy}
+          >
             {busy && register && (
               <span className="auth-spinner" aria-hidden="true" />
             )}

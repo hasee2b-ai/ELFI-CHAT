@@ -78,7 +78,11 @@ export function authSettings(
   const loopback = values.ELFI_AUTH_HTTP_LOOPBACK === "true";
   const origin = new URL(environment.webOrigin);
   if (
-    environment.host !== "127.0.0.1" ||
+    (environment.host !== "127.0.0.1" &&
+      !(
+        values.ELFI_AUTH_RELAY_MODE === "remote" &&
+        environment.nodeEnv === "production"
+      )) ||
     (loopback &&
       (environment.nodeEnv === "production" ||
         origin.protocol !== "http:" ||

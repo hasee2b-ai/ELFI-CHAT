@@ -49,6 +49,7 @@ async function VerifiedWorkspace({
   return (
     <AccountWorkspace
       session={session}
+      chunkedUploads={process.env.ELFI_AUTH_RELAY_MODE === "remote"}
       initialConversationId={target.split("?conversation=")[1]}
     />
   );

@@ -18,6 +18,15 @@ import {
   pilotQuotaOverrides,
 } from "./infrastructure/auth-config.js";
 import { AuthenticatedGeneration } from "./infrastructure/authenticated-generation.js";
+import { executionMode } from "./infrastructure/execution-mode.js";
+import { RequestScopedGeneration } from "./infrastructure/request-scoped-generation.js";
+import {
+  syntheticCatalog,
+  syntheticDailyLimit,
+  syntheticDelay,
+} from "./infrastructure/request-execution-fixture.js";
+import { authGenerationPolicy } from "./infrastructure/auth-generation-policy.js";
+import type { AuthenticatedExecutor } from "./application/authenticated-executor.js";
 import { PasswordHasher } from "./infrastructure/password-hasher.js";
 import { PrismaAuthRepository } from "./infrastructure/prisma-auth-repository.js";
 import { PrismaAuthThrottle } from "./infrastructure/prisma-auth-throttle.js";
@@ -47,6 +56,9 @@ export class AuthenticatedModule {
     blockedPasswords?: ReadonlySet<string>,
   ): Promise<DynamicModule> {
     const { secure, registration } = authSettings(environment, values);
+    const requestScoped =
+      executionMode(environment, values, execution !== undefined) ===
+      "request-scoped";
     const overrides = pilotQuotaOverrides(
       values,
       Boolean(execution?.allowedPrincipalId),
@@ -67,26 +79,32 @@ export class AuthenticatedModule {
     const client = new PrismaClient({
       adapter: new PrismaPg({
         connectionString: environment.databaseUrl,
-        max: 5,
-        connectionTimeoutMillis: 2_000,
-        statement_timeout: 10_000,
+        max: requestScoped ? 2 : 5,
+        connectionTimeoutMillis: requestScoped ? 1_500 : 2_000,
+        statement_timeout: requestScoped ? 2_500 : 10_000,
       }),
     });
     const sessions = new PrismaAuthRepository(client);
     const throttle = new PrismaAuthThrottle(client);
     const images = new PrismaImageStore(client);
-    const executor =
-      execution &&
-      new AuthenticatedGeneration(
-        client,
-        environment.databaseUrl,
-        execution.provider,
-        execution.catalog,
-        execution.dailyLimit,
-        execution.allowedPrincipalId,
-        execution.limits,
-        execution.disableRollingQuota,
-      );
+    const executor: AuthenticatedExecutor | undefined = requestScoped
+      ? new RequestScopedGeneration(
+          client,
+          authGenerationPolicy(values).limits,
+          syntheticDailyLimit(values),
+          syntheticDelay(values),
+        )
+      : execution &&
+        new AuthenticatedGeneration(
+          client,
+          environment.databaseUrl,
+          execution.provider,
+          execution.catalog,
+          execution.dailyLimit,
+          execution.allowedPrincipalId,
+          execution.limits,
+          execution.disableRollingQuota,
+        );
     const hasher = new PasswordHasher();
     let dummyHash: string;
     try {
@@ -99,27 +117,30 @@ export class AuthenticatedModule {
       throw new Error("Authenticated services could not start safely.");
     }
     let runningCleanup: Promise<void> | undefined;
-    const cleanup = setInterval(() => {
-      if (runningCleanup) return;
-      runningCleanup = Promise.allSettled([
-        images.cleanup(),
-        sessions.cleanup(),
-        throttle.cleanup(),
-      ]).then(([attachments, sessions, throttles]) => {
-        process.stdout.write(
-          JSON.stringify({
-            event: "auth_maintenance",
-            attachments:
-              attachments.status === "fulfilled" ? attachments.value : null,
-            sessions: sessions.status === "fulfilled" ? sessions.value : null,
-            throttleBuckets:
-              throttles.status === "fulfilled" ? throttles.value : null,
-          }) + "\n",
-        );
-        runningCleanup = undefined;
-      });
-    }, 60_000);
-    cleanup.unref();
+    const cleanup = requestScoped
+      ? undefined
+      : setInterval(() => {
+          if (runningCleanup) return;
+          runningCleanup = Promise.allSettled([
+            images.cleanup(),
+            sessions.cleanup(),
+            throttle.cleanup(),
+          ]).then(([attachments, sessions, throttles]) => {
+            process.stdout.write(
+              JSON.stringify({
+                event: "auth_maintenance",
+                attachments:
+                  attachments.status === "fulfilled" ? attachments.value : null,
+                sessions:
+                  sessions.status === "fulfilled" ? sessions.value : null,
+                throttleBuckets:
+                  throttles.status === "fulfilled" ? throttles.value : null,
+              }) + "\n",
+            );
+            runningCleanup = undefined;
+          });
+        }, 60_000);
+    cleanup?.unref();
     const services: AuthenticatedServices = {
       auth: new Authentication(
         sessions,
@@ -135,8 +156,10 @@ export class AuthenticatedModule {
       secure,
       registration,
       executor,
-      models:
-        execution?.publicModels ?? (execution ? [execution.publicModel] : []),
+      models: requestScoped
+        ? syntheticCatalog.publicModels
+        : (execution?.publicModels ??
+          (execution ? [execution.publicModel] : [])),
       beforeApplicationShutdown() {
         clearInterval(cleanup);
         executor?.drain();

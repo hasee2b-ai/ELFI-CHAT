@@ -267,9 +267,13 @@ export class GenerationSession {
     if (!this.cancel("admission_failed")) this.release(false);
   }
 
-  recordPersistence(persistence: "saved" | "failed", durationMs: number): void {
+  recordPersistence(
+    persistence: "saved" | "failed",
+    durationMs: number,
+    durableStatus?: RunStatus,
+  ): void {
     this.timingsMs.durableWrite = Math.round(durationMs);
-    this.record(this.status, persistence);
+    this.record(durableStatus ?? this.status, persistence);
   }
 
   private elapsed(): number {

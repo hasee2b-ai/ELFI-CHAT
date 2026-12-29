@@ -24,7 +24,7 @@ import type {
   Authentication,
   SessionIdentity,
 } from "../application/authentication.js";
-import type { AuthenticatedGeneration } from "../infrastructure/authenticated-generation.js";
+import type { AuthenticatedExecutor } from "../application/authenticated-executor.js";
 import { emptyBody, readSessionCookie, sessionCookie } from "./auth-http.js";
 import { parseConversationUpdate } from "../../conversations/application/conversation-update.js";
 import {
@@ -44,7 +44,7 @@ export interface AuthenticatedServices {
   conversations: PrismaConversationRepository;
   secure: boolean;
   registration: boolean;
-  executor?: AuthenticatedGeneration;
+  executor?: AuthenticatedExecutor;
   models: readonly PublicModel[];
   onApplicationShutdown(): Promise<void>;
   beforeApplicationShutdown(): void;
@@ -216,15 +216,23 @@ export class AuthenticatedController {
     }
   }
 
-  private summary(identity: SessionIdentity) {
+  private async generationAvailable(
+    identity: SessionIdentity,
+  ): Promise<boolean> {
+    const executor = this.services.executor;
+    return (
+      identity.generationEnabled &&
+      !!executor?.allows(identity.principalId) &&
+      ((await executor.availableForRequests?.()) ?? true)
+    );
+  }
+
+  private async summary(identity: SessionIdentity) {
     return {
       email: identity.email,
       idleExpiresAt: identity.idleExpiresAt,
       absoluteExpiresAt: identity.absoluteExpiresAt,
-      generationAvailable: Boolean(
-        identity.generationEnabled &&
-        this.services.executor?.allows(identity.principalId),
-      ),
+      generationAvailable: await this.generationAvailable(identity),
     };
   }
 
@@ -260,12 +268,12 @@ export class AuthenticatedController {
       "Set-Cookie",
       sessionCookie(this.services.secure, token, identity.absoluteExpiresAt),
     );
-    return { data: this.summary(identity) };
+    return { data: await this.summary(identity) };
   }
 
   @Get("auth/session")
   async current(@Req() request: Request) {
-    return { data: this.summary(await this.identity(request)) };
+    return { data: await this.summary(await this.identity(request)) };
   }
 
   @Post("auth/session/renew")
@@ -273,7 +281,9 @@ export class AuthenticatedController {
   async renew(@Body() body: unknown, @Req() request: Request) {
     emptyBody(body);
     return {
-      data: this.summary(await this.services.auth.renew(this.token(request))),
+      data: await this.summary(
+        await this.services.auth.renew(this.token(request)),
+      ),
     };
   }
 
@@ -292,10 +302,7 @@ export class AuthenticatedController {
   @Get("models")
   async models(@Req() request: Request) {
     const identity = await this.identity(request);
-    if (
-      !identity.generationEnabled ||
-      !this.services.executor?.allows(identity.principalId)
-    )
+    if (!(await this.generationAvailable(identity)))
       return { data: { models: [] } };
     const account = await this.services.client.userAccount.findUnique({
       where: { principalId: identity.principalId },
@@ -530,9 +537,13 @@ export class AuthenticatedController {
 
   @Get("runs/:id")
   async run(@Req() request: Request, @Param("id") id: string) {
-    return {
-      data: await this.ownedRun((await this.identity(request)).principalId, id),
-    };
+    const { principalId } = await this.identity(request);
+    const record = await this.ownedRun(principalId, id);
+    if (this.services.executor?.reconcile) {
+      await this.services.executor.reconcile();
+      return { data: await this.ownedRun(principalId, id) };
+    }
+    return { data: record };
   }
 
   @Post("runs/:id/cancel")
@@ -543,9 +554,9 @@ export class AuthenticatedController {
     @Body() body: unknown,
   ) {
     emptyBody(body);
-    const { principalId } = await this.identity(request);
+    const { principalId, id: sessionId } = await this.identity(request);
     await this.ownedRun(principalId, id);
-    this.services.executor?.cancel(principalId, id);
+    await this.services.executor?.cancel(principalId, id, sessionId);
   }
 
   private async ownedRun(ownerId: string, id: string) {
@@ -589,12 +600,26 @@ export class AuthenticatedController {
         "GENERATION_DISABLED",
         "Generation is unavailable for this account.",
       );
-    const { session, persistence } = await executor.generation.begin(
+    const { session, persistence, cleanup } = await executor.begin(
       body,
-      identity.principalId,
+      identity,
       request.headers["idempotency-key"],
     );
-    const untrack = executor.track(identity.id, identity.principalId, session);
+    const stream = () =>
+      handlePreparedGenerationStream(
+        session,
+        request,
+        response,
+        executor.limits,
+        request.requestId ?? "unknown",
+        persistence,
+        true,
+        executor.reconcile ? cleanup : undefined,
+      );
+    if (executor.reconcile) {
+      await stream();
+      return;
+    }
     let ended = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let expiry: ReturnType<typeof setTimeout> | undefined;
@@ -646,20 +671,12 @@ export class AuthenticatedController {
       await check().catch(() => session.cancel("session_invalid"));
       armExpiry();
       schedule();
-      await handlePreparedGenerationStream(
-        session,
-        request,
-        response,
-        executor.limits,
-        request.requestId ?? "unknown",
-        persistence,
-        true,
-      );
+      await stream();
     } finally {
       ended = true;
       clearTimeout(timer);
       clearTimeout(expiry);
-      untrack();
+      await cleanup();
     }
   }
 }

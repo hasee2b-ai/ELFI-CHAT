@@ -1,5 +1,7 @@
 # Phase 07 authentication operations
 
+The existing Windows pilot stays on the persistent executor and its nine applied migrations. Use the approved pilot launcher for a restart. The migration commands below are historical setup steps. For Phase 11B.2, apply the tenth migration only through the disposable profiles in the [execution record](PHASE11B2_REQUEST_SCOPED_EXECUTION.md). Prisma migration status on the pilot should exit 1 with exactly `20261228000000_request_execution` pending.
+
 ## Windows loopback development
 
 From the repository root, with the existing ignored database configuration in `apps/api/.env`:

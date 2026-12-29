@@ -7,7 +7,11 @@ import { AppModule } from "../../../app.module.js";
 import { GenerationEngine } from "../application/generation-engine.js";
 import { parseGenerationLimits } from "../application/validation.js";
 import { LocalAdmission } from "../infrastructure/local-admission.js";
-import { handleGenerationStream, serializeSseEvent } from "./sse-transport.js";
+import {
+  handleGenerationStream,
+  handlePreparedGenerationStream,
+  serializeSseEvent,
+} from "./sse-transport.js";
 import type {
   AIProvider,
   ModelCapabilities,
@@ -30,7 +34,10 @@ const provider: AIProvider = {
   },
 };
 
-async function fixtureServer(selectedProvider: AIProvider = provider) {
+async function fixtureServer(
+  selectedProvider: AIProvider = provider,
+  finishInvocation?: () => Promise<void>,
+) {
   const limits = parseGenerationLimits();
   const admission = new LocalAdmission(limits);
   const engine = new GenerationEngine(
@@ -59,13 +66,27 @@ async function fixtureServer(selectedProvider: AIProvider = provider) {
       } catch {
         parsed = undefined;
       }
+      const context = {
+        principalId: "trusted-test-principal",
+        idempotencyKey: request.headers["idempotency-key"],
+      };
+      if (finishInvocation) {
+        await handlePreparedGenerationStream(
+          engine.begin(parsed, context),
+          request,
+          response,
+          limits,
+          "safe-request-id",
+          undefined,
+          true,
+          finishInvocation,
+        );
+        return;
+      }
       await handleGenerationStream(
         engine,
         parsed,
-        {
-          principalId: "trusted-test-principal",
-          idempotencyKey: request.headers["idempotency-key"],
-        },
+        context,
         request,
         response,
         limits,
@@ -110,6 +131,35 @@ async function submit(
 }
 
 describe("isolated SSE transport", () => {
+  it("drains request-scoped cleanup before ending the response", async () => {
+    let notifyStarted!: () => void;
+    let release!: () => void;
+    const started = new Promise<void>((resolve) => {
+      notifyStarted = resolve;
+    });
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const fixture = await fixtureServer(provider, () => {
+      notifyStarted();
+      return released;
+    });
+    try {
+      const response = await submit(fixture.baseUrl);
+      let ended = false;
+      const body = response.text().then((value) => {
+        ended = true;
+        return value;
+      });
+      await started;
+      expect(ended).toBe(false);
+      release();
+      expect(await body).toContain("event: run.completed");
+    } finally {
+      release();
+      await stop(fixture.server);
+    }
+  });
   it("serializes UTF-8 frames with version, sequence, and one terminal event", async () => {
     const fixture = await fixtureServer();
     try {

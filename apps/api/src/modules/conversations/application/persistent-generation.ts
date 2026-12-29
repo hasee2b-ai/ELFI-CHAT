@@ -318,13 +318,15 @@ export class PersistentGeneration {
   }
 }
 
-/** Accumulates bounded provider output; only lifecycle boundaries write to PostgreSQL. */
+/** Accumulates bounded provider output and optionally writes recovery checkpoints. */
 export class RunPersistence {
   private readonly submittedAt = performance.now();
   private firstTextLatencyMs?: number;
   private content = "";
   private usage?: TerminalRecord["usage"];
   private persisted = false;
+  private lastCheckpoint = -Infinity;
+  private usageCheckpointed = false;
 
   constructor(
     private readonly repository: ConversationRepository,
@@ -374,6 +376,27 @@ export class RunPersistence {
           : { totalTokens: event.totalTokens }),
       };
     if (
+      this.repository.checkpoint &&
+      ((event.type === "message.delta" &&
+        performance.now() - this.lastCheckpoint >= 1_000) ||
+        (event.type === "usage" &&
+          (!this.usageCheckpointed ||
+            performance.now() - this.lastCheckpoint >= 1_000)))
+    ) {
+      try {
+        await this.repository.checkpoint({
+          runId: this.runId,
+          content: this.content,
+          firstTextLatencyMs: this.firstTextLatencyMs,
+          usage: this.usage,
+        });
+        this.lastCheckpoint = performance.now();
+        this.usageCheckpointed = this.usage !== undefined;
+      } catch {
+        throw new GenerationError("STORAGE_UNAVAILABLE");
+      }
+    }
+    if (
       event.type === "run.completed" ||
       event.type === "run.cancelled" ||
       event.type === "run.failed"
@@ -386,10 +409,16 @@ export class RunPersistence {
             : runtimeStatus === "timed_out"
               ? "TIMED_OUT"
               : "FAILED";
-      await this.persist(
+      const saved = await this.persist(
         status,
         event.type === "run.failed" ? event.code : undefined,
       );
+      if (saved === "CANCELLED" && event.type !== "run.cancelled")
+        return {
+          type: "run.cancelled",
+          runId: event.runId,
+          sequence: event.sequence,
+        };
     }
     return event;
   }
@@ -407,7 +436,7 @@ export class RunPersistence {
   private async persist(
     status: TerminalRecord["status"],
     safeErrorCode?: string,
-  ): Promise<void> {
+  ): Promise<boolean | "CANCELLED" | undefined> {
     if (this.persisted) return;
     const started = performance.now();
     try {
@@ -422,7 +451,12 @@ export class RunPersistence {
       });
       if (!saved) throw new GenerationError("STORAGE_UNAVAILABLE");
       this.persisted = true;
-      this.session?.recordPersistence("saved", performance.now() - started);
+      this.session?.recordPersistence(
+        "saved",
+        performance.now() - started,
+        saved === "CANCELLED" ? "cancelled" : undefined,
+      );
+      return saved;
     } catch (error) {
       this.session?.recordPersistence("failed", performance.now() - started);
       if (error instanceof GenerationError) throw error;

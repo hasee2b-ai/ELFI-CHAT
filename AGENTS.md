@@ -1,5 +1,7 @@
 # ELFI CHAT engineering instructions
 
+Phase 11B.2 request-scoped execution is synthetic-only. Use its disposable PostgreSQL profiles and sealed local provider. Keep the persistent Windows pilot on its existing migration count until a separate developer database upgrade is approved. Never release uncertain dispatch based on lease expiry alone.
+
 Phase 09 account credential throttles use PostgreSQL across restarts and instances. Leave forwarded client address headers untrusted until a reviewed ingress exists. Keep production registration and paid inference disabled. Run performance checks on disposable synthetic databases.
 
 Phase 07 account routes are opt-in. NestJS is the session authority. Derive private request ownership from a live account session. Keep the protected-local cookie, development principal, execution lock, and recovery partition separate. Use disposable PostgreSQL and deterministic providers for authentication tests.

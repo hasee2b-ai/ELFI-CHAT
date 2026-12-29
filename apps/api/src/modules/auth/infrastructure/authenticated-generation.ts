@@ -13,15 +13,17 @@ import { GenerationError } from "../../generation/application/generation-error.j
 import { localGenerationLimits } from "../../generation/application/local-resource-policy.js";
 import type { GenerationLimits } from "../../generation/application/validation.js";
 import { LocalAdmission } from "../../generation/infrastructure/local-admission.js";
+import { enforceAuthenticatedQuotas } from "../../conversations/infrastructure/generation-admissions.js";
 import {
-  countAuthenticatedAdmissions,
-  rollingAdmissions,
-} from "../../conversations/infrastructure/generation-admissions.js";
-
-const realm = "authenticated";
+  authenticatedRealm as realm,
+  requestRealmEpoch,
+} from "./execution-mode.js";
+import type { AuthenticatedExecutor } from "../application/authenticated-executor.js";
+import type { SessionIdentity } from "../application/authentication.js";
+import { generationDiagnostics } from "./generation-diagnostics.js";
 const active = ["PENDING", "RUNNING", "CANCELLING"] as const;
 
-export class AuthenticatedGeneration {
+export class AuthenticatedGeneration implements AuthenticatedExecutor {
   private readonly epoch = randomUUID();
   private readonly lease: PrincipalLease;
   private readonly engine: GenerationEngine;
@@ -51,23 +53,7 @@ export class AuthenticatedGeneration {
       catalog,
       new LocalAdmission(this.limits, undefined, !disableRollingQuota),
       this.limits,
-      {
-        record(entry) {
-          if (entry.status !== "running" && entry.status !== "cancelling") {
-            const output = JSON.stringify({
-              event: "generation_diagnostic",
-              ...entry,
-            });
-            if (
-              entry.failureCode ||
-              entry.cancellationSource ||
-              entry.persistence === "failed"
-            )
-              console.warn(output);
-            else console.info(output);
-          }
-        },
-      },
+      generationDiagnostics,
     );
     this.lease = new PrincipalLease(
       databaseUrl,
@@ -106,11 +92,19 @@ export class AuthenticatedGeneration {
       throw new Error(
         "Authenticated executor already holds the database lease",
       );
-    await this.client.generationCoordinator.upsert({
-      where: { realm },
-      create: { realm, epoch: this.epoch },
-      update: { epoch: this.epoch, updatedAt: new Date() },
-    });
+    const claimed = await this.client.$executeRaw`
+      INSERT INTO "GenerationCoordinator" (realm, epoch)
+      VALUES (${realm}, ${this.epoch}::uuid)
+      ON CONFLICT (realm) DO UPDATE
+      SET epoch = EXCLUDED.epoch, "updatedAt" = clock_timestamp()
+      WHERE "GenerationCoordinator".epoch <> ${requestRealmEpoch}::uuid
+    `;
+    if (claimed !== 1) {
+      await this.lease.close();
+      throw new Error(
+        "Authenticated execution realm uses request-scoped coordination",
+      );
+    }
     for (let batch = 0; batch < 10; batch++) {
       const recovered = await this.client.$transaction(async (tx) => {
         await this.checkEpoch(tx);
@@ -174,39 +168,13 @@ export class AuthenticatedGeneration {
     )
       throw new GenerationError("GENERATION_UNAVAILABLE");
     if (this.disableRollingQuota) return;
-    const now = new Date();
-    const { quotaWindowMs, maxRequestsPerWindow } = this.limits;
-    const rollingStart = new Date(now.getTime() - quotaWindowMs);
-    const recent = await rollingAdmissions(
+    await enforceAuthenticatedQuotas(
       tx,
       owner,
-      rollingStart,
-      maxRequestsPerWindow,
+      new Date(),
+      this.limits,
+      this.dailyLimit,
     );
-    const threshold = recent[maxRequestsPerWindow - 1];
-    if (threshold)
-      throw new GenerationError(
-        "QUOTA_EXCEEDED",
-        Math.max(
-          1,
-          Math.ceil(
-            (threshold.acceptedAt.getTime() + quotaWindowMs - now.getTime()) /
-              1000,
-          ),
-        ),
-      );
-    if (this.dailyLimit === null) return;
-    const day = new Date(now);
-    day.setUTCHours(0, 0, 0, 0);
-    const daily = await countAuthenticatedAdmissions(tx, day);
-    if (daily >= this.dailyLimit)
-      throw new GenerationError(
-        "QUOTA_EXCEEDED",
-        Math.max(
-          1,
-          Math.ceil((day.getTime() + 86_400_000 - now.getTime()) / 1000),
-        ),
-      );
   }
 
   track(
@@ -217,6 +185,14 @@ export class AuthenticatedGeneration {
     this.runs.set(run.runId, { sessionId, ownerId, run });
     return () => {
       this.runs.delete(run.runId);
+    };
+  }
+
+  async begin(body: unknown, identity: SessionIdentity, key: unknown) {
+    const result = await this.generation.begin(body, identity.principalId, key);
+    return {
+      ...result,
+      cleanup: this.track(identity.id, identity.principalId, result.session),
     };
   }
 

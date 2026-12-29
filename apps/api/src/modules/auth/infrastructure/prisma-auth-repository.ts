@@ -11,6 +11,29 @@ import {
   renewalIntervalMs,
 } from "../application/policy.js";
 
+const liveSession = Prisma.sql`
+  s."revokedAt" IS NULL AND u."disabledAt" IS NULL
+  AND u."principalKind" = 'AUTHENTICATED_USER'
+  AND s."idleExpiresAt" > statement_timestamp()
+  AND s."absoluteExpiresAt" > statement_timestamp()
+`;
+
+export async function hasLiveExecutionSession(
+  tx: Pick<Prisma.TransactionClient, "$queryRaw">,
+  sessionId: string,
+  principalId: string,
+  entitled: boolean,
+): Promise<boolean> {
+  const [result] = await tx.$queryRaw<{ live: boolean }[]>`
+    SELECT EXISTS (
+      SELECT 1 FROM "AuthSession" s JOIN "UserAccount" u ON u.id = s."userId"
+      WHERE s.id = ${sessionId}::uuid AND u."principalId" = ${principalId}::uuid
+        AND ${liveSession} AND (NOT ${entitled} OR u."generationEnabled")
+    ) AS live
+  `;
+  return result?.live === true;
+}
+
 export class PrismaAuthRepository implements AuthRepository {
   constructor(private readonly client: PrismaClient) {}
 
@@ -116,10 +139,7 @@ export class PrismaAuthRepository implements AuthRepository {
       SELECT s.id, s."idleExpiresAt", s."absoluteExpiresAt",
         u."principalId", u."emailNormalized" AS email, u."generationEnabled"
       FROM "AuthSession" s JOIN "UserAccount" u ON u.id = s."userId"
-      WHERE s."tokenHash" = ${new Uint8Array(digest)} AND s."revokedAt" IS NULL
-        AND s."idleExpiresAt" > statement_timestamp()
-        AND s."absoluteExpiresAt" > statement_timestamp()
-        AND u."disabledAt" IS NULL AND u."principalKind" = 'AUTHENTICATED_USER'
+      WHERE s."tokenHash" = ${new Uint8Array(digest)} AND ${liveSession}
     `;
     return session ?? null;
   }

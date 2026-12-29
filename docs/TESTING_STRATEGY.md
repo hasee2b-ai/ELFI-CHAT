@@ -1,5 +1,9 @@
 # ELFI CHAT testing strategy and quality gates
 
+Phase 11B.2 exercises independent NestJS processes and connection failure on disposable PostgreSQL. Run `node apps/api/scripts/test-db.mjs --request-scoped`, `--request-upgrade`, and `--persistent-baseline` as the three profiles. Preserve the nine-migration developer database. See the [scope and failure matrix](PHASE11B2_REQUEST_SCOPED_EXECUTION.md).
+
+The owner passed 13 distinct synthetic scenarios on each request-scoped profile. GitHub Actions runs the standard application and database commands and the QA browser suite. The three explicit Phase 11B.2 profiles are local checkpoint gates and have no dedicated workflow step.
+
 Phase 11B context fixtures exercise exact provider request bodies for follow-ups, retries, model changes and edit forks. Database tests verify inherited image references, complete stored history and conditional Flash Lite guidance in a text-only request. Unit cases cover whole-turn and budget boundaries, including omitted notices when attachments are missing or outside the window. The [compatibility record](PHASE11B_CONTEXT_AND_VERCEL.md) distinguishes the owner's live context acceptance from deterministic tests and future hosted verification.
 
 Phase 11A covers bounded server-side override validation, policy defaults, production activation guards, per-model output mapping via the fixture provider, and the durable rolling ceiling when historical admissions exceed a lowered limit. The isolated database suite verifies that rejected work retains existing ledger rows and never dispatches to the provider. See the [Phase 11A policy record](PHASE11A_PRODUCTION_POLICIES.md).

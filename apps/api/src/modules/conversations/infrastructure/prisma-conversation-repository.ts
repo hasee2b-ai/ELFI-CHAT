@@ -15,11 +15,13 @@ import type {
   ForkPrompt,
   ContextSelection,
   StoredMessage,
+  RunCheckpoint,
   TerminalRecord,
 } from "../application/contracts.js";
 import type { GenerationMessage } from "../../generation/application/contracts.js";
 import { exportLimits } from "../application/conversation-export.js";
 import type { ExportConversation } from "../application/conversation-export.js";
+import { findAdmissionKey } from "./generation-admissions.js";
 
 const active = ["PENDING", "RUNNING", "CANCELLING"] as const;
 
@@ -309,15 +311,39 @@ async function lockOwner(tx: Prisma.TransactionClient, ownerId: string) {
   await tx.$queryRaw`SELECT "id" FROM "Principal" WHERE "id" = ${ownerId}::uuid FOR NO KEY UPDATE`;
 }
 
+interface RequestPersistence {
+  transaction: { maxWait: number; timeout: number };
+  reserve(tx: Prisma.TransactionClient, runId: string): Promise<void>;
+  settle(
+    tx: Prisma.TransactionClient,
+    record: TerminalRecord,
+  ): Promise<TerminalRecord["status"]>;
+  verifyWrite(tx: Prisma.TransactionClient): Promise<void>;
+}
+
+function measuredFields(record: RunCheckpoint) {
+  return {
+    firstTextLatencyMs: record.firstTextLatencyMs ?? null,
+    inputTokens: record.usage?.inputTokens ?? null,
+    outputTokens: record.usage?.outputTokens ?? null,
+    totalTokens: record.usage?.totalTokens ?? null,
+    reasoningTokens: record.usage?.reasoningTokens ?? null,
+    cachedTokens: record.usage?.cachedTokens ?? null,
+  };
+}
+
 export class PrismaConversationRepository implements ConversationRepository {
   private readonly client: PrismaClient;
+  readonly checkpoint?: (record: RunCheckpoint) => Promise<void>;
 
   constructor(
     database: string | PrismaClient,
     private readonly fence?: (
       tx: Prisma.TransactionClient,
       acceptingOwner?: string,
+      submission?: { key: string; requestHash: string },
     ) => Promise<void>,
+    private readonly requestPersistence?: RequestPersistence,
   ) {
     this.client =
       typeof database === "string"
@@ -325,6 +351,22 @@ export class PrismaConversationRepository implements ConversationRepository {
             adapter: new PrismaPg({ connectionString: database, max: 5 }),
           })
         : database;
+    if (requestPersistence) {
+      this.checkpoint = (record) =>
+        this.client.$transaction(async (tx) => {
+          await this.fence?.(tx);
+          const run = await tx.generationRun.update({
+            where: { id: record.runId, status: { in: [...active] } },
+            data: measuredFields(record),
+            select: { assistantMessageId: true },
+          });
+          await tx.message.update({
+            where: { id: run.assistantMessageId },
+            data: { content: record.content },
+          });
+          await requestPersistence.verifyWrite(tx);
+        }, requestPersistence.transaction);
+    }
   }
 
   async ensureLocalPrincipal(ownerId: string): Promise<void> {
@@ -783,13 +825,7 @@ export class PrismaConversationRepository implements ConversationRepository {
     ownerId: string,
     key: string,
   ): Promise<{ requestHash: string } | null> {
-    const [match] = await this.client.$queryRaw<{ requestHash: string }[]>`
-      SELECT "requestHash" FROM "GenerationRun" WHERE "ownerId" = ${ownerId}::uuid AND "idempotencyKey" = ${key}
-      UNION ALL
-      SELECT "requestHash" FROM "DeletedGenerationAdmission" WHERE "ownerId" = ${ownerId}::uuid AND "idempotencyKey" = ${key}
-      LIMIT 1
-    `;
-    return match ?? null;
+    return findAdmissionKey(this.client, ownerId, key);
   }
 
   async accept(input: {
@@ -808,7 +844,7 @@ export class PrismaConversationRepository implements ConversationRepository {
     try {
       return await this.client.$transaction(
         async (tx) => {
-          await this.fence?.(tx, input.ownerId);
+          await this.fence?.(tx, input.ownerId, input);
           await lockOwner(tx, input.ownerId);
           const retired = await tx.deletedGenerationAdmission.findUnique({
             where: {
@@ -929,9 +965,13 @@ export class PrismaConversationRepository implements ConversationRepository {
               requestHash: input.requestHash,
             },
           });
+          await this.requestPersistence?.reserve(tx, input.runId);
           return { conversationId, userMessageId, assistantMessageId };
         },
-        { isolationLevel: "ReadCommitted" },
+        {
+          isolationLevel: "ReadCommitted",
+          ...this.requestPersistence?.transaction,
+        },
       );
     } catch (error: unknown) {
       if (error instanceof GenerationError || error instanceof PersistenceError)
@@ -952,15 +992,23 @@ export class PrismaConversationRepository implements ConversationRepository {
   async markRunning(runId: string): Promise<void> {
     const result = await this.client.$transaction(async (tx) => {
       await this.fence?.(tx);
-      return tx.generationRun.updateMany({
+      const updated = await tx.generationRun.updateMany({
         where: { id: runId, status: "PENDING" },
         data: { status: "RUNNING", startedAt: new Date() },
       });
-    });
-    if (result.count !== 1) throw new Error("RUN_NOT_PENDING");
+      await this.requestPersistence?.verifyWrite(tx);
+      return (
+        updated.count === 1 ||
+        (this.requestPersistence !== undefined &&
+          (await tx.generationRun.count({
+            where: { id: runId, status: "CANCELLING" },
+          })) === 1)
+      );
+    }, this.requestPersistence?.transaction);
+    if (!result) throw new Error("RUN_NOT_PENDING");
   }
 
-  async finish(record: TerminalRecord): Promise<boolean> {
+  async finish(record: TerminalRecord): Promise<boolean | "CANCELLED"> {
     return this.client.$transaction(async (tx) => {
       await this.fence?.(tx);
       const run = await tx.generationRun.findUnique({
@@ -968,22 +1016,24 @@ export class PrismaConversationRepository implements ConversationRepository {
         select: { assistantMessageId: true, conversationId: true },
       });
       if (!run) return false;
+      const status = this.requestPersistence
+        ? await this.requestPersistence.settle(tx, record)
+        : record.status;
       const updated = await tx.generationRun.updateMany({
         where: { id: record.runId, status: { in: [...active] } },
         data: {
-          status: record.status,
+          status,
           finishedAt: new Date(),
-          safeErrorCode: record.safeErrorCode ?? null,
-          firstTextLatencyMs: record.firstTextLatencyMs ?? null,
+          safeErrorCode:
+            status === "CANCELLED" ? null : (record.safeErrorCode ?? null),
           totalDurationMs: record.totalDurationMs,
-          inputTokens: record.usage?.inputTokens ?? null,
-          outputTokens: record.usage?.outputTokens ?? null,
-          totalTokens: record.usage?.totalTokens ?? null,
-          reasoningTokens: record.usage?.reasoningTokens ?? null,
-          cachedTokens: record.usage?.cachedTokens ?? null,
+          ...measuredFields(record),
         },
       });
-      if (updated.count !== 1) return false;
+      if (updated.count !== 1) {
+        if (this.requestPersistence) throw new PersistenceError("UNAVAILABLE");
+        return false;
+      }
       await tx.message.update({
         where: { id: run.assistantMessageId },
         data: { content: record.content },
@@ -992,8 +1042,11 @@ export class PrismaConversationRepository implements ConversationRepository {
         where: { id: run.conversationId },
         data: { lastActivityAt: new Date() },
       });
-      return true;
-    });
+      await this.requestPersistence?.verifyWrite(tx);
+      return status !== record.status && status === "CANCELLED"
+        ? "CANCELLED"
+        : true;
+    }, this.requestPersistence?.transaction);
   }
 
   async recoverInterrupted(ownerId: string, limit: number): Promise<number> {

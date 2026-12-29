@@ -18,7 +18,11 @@ if (
   !["postgres:", "postgresql:"].includes(admin.protocol)
 )
   throw new Error("Database tests require a loopback PostgreSQL server");
-const name = `elfi_phase07_test_${randomBytes(6).toString("hex")}`;
+const requestUpgrade = process.argv.includes("--request-upgrade");
+const requestScoped =
+  requestUpgrade || process.argv.includes("--request-scoped");
+const persistentBaseline = process.argv.includes("--persistent-baseline");
+const name = `${requestScoped ? "elfi_request_test_" : "elfi_phase07_test_"}${randomBytes(6).toString("hex")}`;
 const testUrl = new URL(source);
 testUrl.pathname = `/${name}`;
 const client = new pg.Client({
@@ -32,13 +36,22 @@ try {
   await client.query(`CREATE DATABASE "${name}"`);
   created = true;
   const environment = {
-    ...process.env,
+    ...Object.fromEntries(
+      Object.entries(process.env).filter(
+        ([key]) =>
+          !requestScoped ||
+          (!/^SENSENOVA_/i.test(key) && !/^ELFI_AUTH_/i.test(key)),
+      ),
+    ),
     DATABASE_URL: testUrl.toString(),
     TEST_DATABASE_URL: testUrl.toString(),
     NODE_ENV: "test",
   };
   const upgrade = process.argv.includes("--upgrade");
-  const phase08Upgrade = process.argv.includes("--upgrade-phase08");
+  const phase08Upgrade =
+    requestUpgrade ||
+    persistentBaseline ||
+    process.argv.includes("--upgrade-phase08");
   const modelsUpgrade =
     process.argv.includes("--upgrade-models") || phase08Upgrade;
   const imagesUpgrade =
@@ -57,19 +70,42 @@ try {
           imagesUpgrade,
           modelsUpgrade,
           phase08Upgrade,
+          requestUpgrade || persistentBaseline,
         )
       : undefined;
-  const prisma = spawnSync(
-    process.execPath,
-    [
-      resolve(apiDirectory, "node_modules/prisma/build/index.js"),
-      "migrate",
-      "deploy",
-    ],
-    { cwd: apiDirectory, env: environment, stdio: "inherit" },
-  );
-  if (prisma.status !== 0) throw new Error("Isolated Prisma migration failed");
+  if (!persistentBaseline) {
+    const prisma = spawnSync(
+      process.execPath,
+      [
+        resolve(apiDirectory, "node_modules/prisma/build/index.js"),
+        "migrate",
+        "deploy",
+      ],
+      { cwd: apiDirectory, env: environment, stdio: "inherit" },
+    );
+    if (prisma.status !== 0)
+      throw new Error("Isolated Prisma migration failed");
+  }
   if (baseline) await verifyBaseline(testUrl.toString(), baseline);
+  if (requestScoped) {
+    const build = spawnSync(
+      process.execPath,
+      [
+        resolve(rootDirectory, "node_modules/typescript/bin/tsc"),
+        "-p",
+        "tsconfig.build.json",
+      ],
+      { cwd: apiDirectory, env: environment, stdio: "inherit" },
+    );
+    if (build.status !== 0) throw new Error("Isolated API build failed");
+    const copy = spawnSync(
+      process.execPath,
+      [resolve(apiDirectory, "scripts/copy-prisma-client.mjs")],
+      { cwd: apiDirectory, env: environment, stdio: "inherit" },
+    );
+    if (copy.status !== 0)
+      throw new Error("Isolated Prisma client copy failed");
+  }
   const browser = process.argv.includes("--auth-browser");
   const qaBrowser = process.argv.includes("--phase10-browser");
   const qaDrills = process.argv.includes("--phase10-drills");
@@ -77,26 +113,30 @@ try {
   const readiness = process.argv.includes("--phase09-readiness");
   const verification = spawnSync(
     process.execPath,
-    browser || qaBrowser
-      ? [
-          resolve(rootDirectory, "node_modules/@playwright/test/cli.js"),
-          "test",
-          "-c",
-          qaBrowser ? "playwright.qa.config.ts" : "playwright.auth.config.ts",
-        ]
-      : qaDrills
-        ? [resolve(apiDirectory, "scripts/check-phase10-release.mjs")]
-        : benchmark
-          ? [resolve(apiDirectory, "scripts/measure-phase09.mjs")]
-          : readiness
-            ? [resolve(apiDirectory, "scripts/check-phase09-readiness.mjs")]
-            : [
-                resolve(rootDirectory, "node_modules/vitest/vitest.mjs"),
-                "run",
-                "apps/api/src/modules/conversations",
-                "apps/api/src/modules/auth",
-                "--testTimeout=15000",
-              ],
+    requestScoped
+      ? ["--test", resolve(apiDirectory, "scripts/check-request-execution.mjs")]
+      : browser || qaBrowser
+        ? [
+            resolve(rootDirectory, "node_modules/@playwright/test/cli.js"),
+            "test",
+            "-c",
+            qaBrowser ? "playwright.qa.config.ts" : "playwright.auth.config.ts",
+          ]
+        : qaDrills
+          ? [resolve(apiDirectory, "scripts/check-phase10-release.mjs")]
+          : benchmark
+            ? [resolve(apiDirectory, "scripts/measure-phase09.mjs")]
+            : readiness
+              ? [resolve(apiDirectory, "scripts/check-phase09-readiness.mjs")]
+              : [
+                  resolve(rootDirectory, "node_modules/vitest/vitest.mjs"),
+                  "run",
+                  ...(persistentBaseline
+                    ? []
+                    : ["apps/api/src/modules/conversations"]),
+                  "apps/api/src/modules/auth",
+                  "--testTimeout=15000",
+                ],
     { cwd: rootDirectory, env: environment, stdio: "inherit" },
   );
   passed = verification.status === 0;
@@ -120,6 +160,7 @@ async function seedBaseline(
   imagesUpgrade,
   modelsUpgrade,
   phase08Upgrade,
+  requestUpgrade,
 ) {
   const fixture = new pg.Client({ connectionString: url });
   const migrationNames = [
@@ -139,6 +180,7 @@ async function seedBaseline(
   if (modelsUpgrade) migrationNames.push("20261218000100_image_attachments");
   if (phase08Upgrade)
     migrationNames.push("20261218000200_model_preferences_and_attribution");
+  if (requestUpgrade) migrationNames.push("20261221000100_auth_throttle");
   await fixture.connect();
   try {
     for (const migration of migrationNames) {

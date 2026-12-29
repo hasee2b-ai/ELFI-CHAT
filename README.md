@@ -19,6 +19,8 @@ Two earlier separately authorized Gate B requests ended with `PROVIDER_AUTH_FAIL
 
 ## Architecture and status
 
+Phase 11B.2 adds an owner-accepted request-scoped strategy for disposable PostgreSQL and synthetic providers. The Windows pilot uses its existing persistent strategy and remains at nine applied migrations. Use the isolated profiles in the [Phase 11B.2 record](docs/PHASE11B2_REQUEST_SCOPED_EXECUTION.md) to exercise the tenth migration.
+
 `apps/web` owns the interface and a typed `ChatService` boundary used by isolated fixtures and the opt-in protected local transport. `apps/api/src/modules/generation` keeps the provider-independent runtime lifecycle; `apps/api/src/modules/conversations` owns durable persistence through an application repository boundary and a Prisma/PostgreSQL adapter. Neither feature is imported by production `AppModule`. See [database design](docs/DATABASE_DESIGN.md), [architecture](docs/ARCHITECTURE.md), [API design](docs/API_DESIGN.md), [security](docs/SECURITY.md), and the [approved roadmap](docs/ROADMAP.md).
 
 ## Prerequisites
@@ -30,7 +32,7 @@ Use Node.js 24 LTS, pnpm 12.29.0, Git, and Docker Desktop with Compose (WSL 2 on
 1. Copy `.env.example` to ignored `.env` and set a local PostgreSQL password. Copy `apps/api/.env.example` to ignored `apps/api/.env` and use the same password in `DATABASE_URL`. The web app requires no public environment variable.
 2. Run `pnpm install --frozen-lockfile`.
 3. Run `docker compose config --quiet`, then `docker compose up -d postgres` and `docker compose ps`. PostgreSQL 17.12 is exposed only on `127.0.0.1:55432` by default. Do not reset an existing volume casually.
-4. Review the [Phase 06 migration](apps/api/prisma/migrations/20261214072356_phase06_persistence/migration.sql), run `pnpm db:validate`, `pnpm db:generate`, and `pnpm --filter @elfi-chat/api exec prisma migrate deploy`. Check `pnpm --filter @elfi-chat/api exec prisma migrate status`, then run `pnpm dev`.
+4. Review the migrations and run `pnpm db:validate` and `pnpm db:generate`. For a fresh disposable database, apply the migrations with `pnpm --filter @elfi-chat/api exec prisma migrate deploy` and verify with `pnpm --filter @elfi-chat/api exec prisma migrate status`. For the existing Windows pilot, use its approved launcher and leave `20261228000000_request_execution` pending.
 
 For Phase 08E, see the [private image storage decision](docs/adr/0009-private-image-storage.md) and the [fixture and live verification boundaries](docs/TESTING_STRATEGY.md#phase-08e-fixtures). Use synthetic images in fixtures. A live image submission requires separate approval and consumes a normal admission.
 

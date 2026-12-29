@@ -72,6 +72,11 @@ export interface TerminalRecord {
   usage?: TokenUsage;
 }
 
+export type RunCheckpoint = Pick<
+  TerminalRecord,
+  "runId" | "content" | "firstTextLatencyMs" | "usage"
+>;
+
 /** Application boundary; Prisma types remain in the infrastructure adapter. */
 export interface ConversationRepository {
   ensureLocalPrincipal(ownerId: string): Promise<void>;
@@ -136,7 +141,8 @@ export interface ConversationRepository {
     attachmentIds?: readonly string[];
   }): Promise<AcceptedRun>;
   markRunning(runId: string): Promise<void>;
-  finish(record: TerminalRecord): Promise<boolean>;
+  finish(record: TerminalRecord): Promise<boolean | "CANCELLED">;
+  checkpoint?(record: RunCheckpoint): Promise<void>;
   recoverInterrupted(ownerId: string, limit: number): Promise<number>;
   close(): Promise<void>;
 }

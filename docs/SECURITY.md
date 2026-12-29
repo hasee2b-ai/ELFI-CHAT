@@ -38,6 +38,10 @@ Per-user quotas plus per-IP admission limits, maximum concurrent runs, token/out
 
 ## Release checks
 
+[Phase 11B.2](PHASE11B2_REQUEST_SCOPED_EXECUTION.md) restricts request-scoped execution to local disposable databases with a sealed synthetic adapter. Live session and ownership checks remain server-side. Quarantine recovery is an isolated operator command with process-exit evidence, and provider-side stop proof remains required before production activation.
+
+The Windows pilot combines the launcher's selected principal with a durable account entitlement. The [release checklist](PHASE11D_RELEASE_CHECKLIST.md) maps this boundary and the required verified, revocable multi-account eligibility policy for public generation.
+
 The [Phase 11B ingress design](PHASE11B_CONTEXT_AND_VERCEL.md#authentication-secure-ingress-and-uploads) records the remaining gates for cross-project authentication, trusted proxy identity and private attachments. The hosted design is pending approval. The application keeps its current private loopback relay and production enrollment and paid-inference guards.
 
 The [Phase 11A policy record](PHASE11A_PRODUCTION_POLICIES.md) catalogs temporary development switches and required production safeguards. Server-side rolling and output caps can be tightened within approved maxima. Production startup still rejects public enrollment and paid inference. The protected-local and pilot-only override paths stay closed in production.

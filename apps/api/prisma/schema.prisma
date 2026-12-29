@@ -45,6 +45,7 @@ model Principal {
   runs          GenerationRun[]
   account       UserAccount?
   deletedAdmissions DeletedGenerationAdmission[]
+  requestExecutions RequestExecution[]
 
   @@unique([id, kind])
 }
@@ -94,6 +95,27 @@ model GenerationCoordinator {
   realm     String   @id @db.VarChar(40)
   epoch     String   @db.Uuid
   updatedAt DateTime @default(now()) @db.Timestamptz(3)
+}
+
+model RequestExecution {
+  fence            BigInt    @id @default(autoincrement())
+  runId            String    @unique @db.Uuid
+  ownerId          String    @db.Uuid
+  sessionId        String    @db.Uuid
+  invocationId     String    @unique @db.Uuid
+  processHost      String    @db.VarChar(255)
+  processId        Int
+  acceptedAt       DateTime  @default(dbgenerated("clock_timestamp()")) @db.Timestamptz(3)
+  leaseUntil       DateTime  @db.Timestamptz(3)
+  deadlineAt       DateTime  @db.Timestamptz(3)
+  dispatchAt       DateTime? @db.Timestamptz(3)
+  cancelAt         DateTime? @db.Timestamptz(3)
+  quarantinedAt    DateTime? @db.Timestamptz(3)
+  quarantineReason String?   @db.VarChar(40)
+  releasedAt       DateTime? @db.Timestamptz(3)
+  releaseEvidence  String?   @db.VarChar(40)
+  releasedBy       String?   @db.Text
+  owner            Principal @relation(fields: [ownerId], references: [id], onDelete: Restrict, onUpdate: Restrict)
 }
 
 model Conversation {

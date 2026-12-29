@@ -70,7 +70,17 @@ export async function handlePreparedGenerationStream(
   requestId: string,
   hooks?: StreamPersistenceHooks,
   privateResponse = false,
+  finishInvocation?: () => void | Promise<void>,
 ): Promise<void> {
+  const finalize = async () => {
+    try {
+      await hooks?.close(session.status, session.terminalFailureCode);
+    } catch {
+      /* Recovery records a nonterminal durable run. */
+    } finally {
+      await finishInvocation?.();
+    }
+  };
   const onDisconnect = () => {
     if (!response.writableEnded) session.cancel("transport");
   };
@@ -91,6 +101,7 @@ export async function handlePreparedGenerationStream(
     request.off("aborted", onDisconnect);
     response.off("close", onDisconnect);
     session.cancel("transport");
+    if (finishInvocation) await finalize();
     response.destroy();
     return;
   }
@@ -140,11 +151,10 @@ export async function handlePreparedGenerationStream(
     response.off("close", onDisconnect);
     session.cancel("stream_cleanup");
     try {
-      await hooks?.close(session.status, session.terminalFailureCode);
-    } catch {
-      /* Recovery records a nonterminal durable run. */
+      await finalize();
+    } finally {
+      if (!response.destroyed) response.end();
     }
-    if (!response.destroyed) response.end();
   }
 }
 

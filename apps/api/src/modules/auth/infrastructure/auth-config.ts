@@ -5,6 +5,7 @@ import {
 } from "../../generation/infrastructure/sensenova-catalog.js";
 import { SenseNovaAdapter } from "../../generation/infrastructure/sensenova-adapter.js";
 import { authGenerationPolicy } from "./auth-generation-policy.js";
+import { executionMode } from "./execution-mode.js";
 
 const pilotQuotaFlags = [
   "ELFI_AUTH_PILOT_NO_DAILY_LIMIT",
@@ -44,6 +45,7 @@ export function validateAuthStartup(
   values: NodeJS.ProcessEnv,
   injectedExecution: boolean,
 ): void {
+  executionMode(environment, values, injectedExecution);
   for (const key of [
     "ELFI_AUTH_ENABLED",
     "ELFI_AUTH_REGISTRATION",

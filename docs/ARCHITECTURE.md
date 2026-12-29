@@ -67,6 +67,8 @@ The protected local server atomically accepts a run and its two messages with ow
 
 ## Growth path
 
+[Phase 11B.2](PHASE11B2_REQUEST_SCOPED_EXECUTION.md) adds an owner-accepted synthetic strategy that shares the generation engine and uses an atomic PostgreSQL slot for request-scoped capacity. The persistent pilot retains its existing strategy and nine-migration schema. Expired dispatch grants can retain global quarantine even after transcript archival. Hosted ingress, uploads and real-provider recovery remain separate gates.
+
 [Phase 11B](PHASE11B_CONTEXT_AND_VERCEL.md) separates the bounded provider context from complete stored history and fork inheritance. PostgreSQL retrieves the newest canonical candidates, the application selects whole turns within model and transport limits, and the provider adapter supplies its actual completion allowance. Text-only models receive historical text without loading historical image bytes. New attachments still require a model that supports images. The existing coordinator still requires a persistent process and a direct PostgreSQL session.
 
 The [Phase 11A policy record](PHASE11A_PRODUCTION_POLICIES.md) documents authenticated policy resolution, the canonical context limit and the recommended 11B window. The authenticated coordinator depends on a persistent process and a dedicated PostgreSQL session-level advisory lock. A request-driven Function or transaction-pooled connection needs explicit compatibility work before it can replace that boundary.

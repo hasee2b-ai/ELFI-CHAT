@@ -107,7 +107,9 @@ async function operator(action, runId) {
 async function kill(child) {
   if (child.exitCode !== null || child.signalCode !== null) return;
   const exited = once(child, "exit", { signal: AbortSignal.timeout(5_000) });
-  child.kill();
+  // Simulate process loss consistently. On Linux SIGTERM runs Nest's shutdown
+  // hooks, which can wait for the stream this fixture is trying to interrupt.
+  child.kill("SIGKILL");
   await exited;
 }
 

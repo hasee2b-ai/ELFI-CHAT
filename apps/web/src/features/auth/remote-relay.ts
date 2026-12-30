@@ -23,6 +23,7 @@ type RelayConfiguration = {
   secret: string;
   trustVercel: boolean;
   cookieName?: string;
+  protectionBypass?: string;
 };
 
 function configuredOrigin(value: string | undefined) {
@@ -39,12 +40,39 @@ export function remoteRelayConfig(
   values: NodeJS.ProcessEnv,
 ): RelayConfiguration | undefined {
   const mode = values.ELFI_AUTH_RELAY_MODE;
+  const hosted = values.ELFI_HOSTED_SYNTHETIC === "true";
+  const protectionBypass = values.ELFI_RELAY_VERCEL_BYPASS;
+  if (
+    (values.ELFI_HOSTED_SYNTHETIC !== undefined && !hosted) ||
+    (values.VERCEL === "1" && values.ELFI_AUTH_WEB === "true" && !hosted) ||
+    (!hosted && protectionBypass !== undefined) ||
+    (hosted &&
+      (mode !== "remote" ||
+        values.VERCEL !== "1" ||
+        values.VERCEL_ENV !== "production" ||
+        values.NODE_ENV !== "production" ||
+        values.NODE_TLS_REJECT_UNAUTHORIZED === "0" ||
+        values.ELFI_RELAY_CLIENT_IDENTITY !== "shared" ||
+        !protectionBypass ||
+        !/^[A-Za-z0-9_-]{16,256}$/.test(protectionBypass)))
+  )
+    throw new Error("Invalid hosted synthetic relay configuration");
   if (mode !== undefined && mode !== "loopback" && mode !== "remote")
     throw new Error("Invalid account relay mode");
   if (mode !== "remote") return;
   const backend = configuredOrigin(values.ELFI_RELAY_BACKEND_ORIGIN);
   const frontend = configuredOrigin(values.ELFI_RELAY_PUBLIC_ORIGIN);
   const secret = values.ELFI_RELAY_SECRET ?? "";
+  if (
+    hosted &&
+    (frontend.origin !== `https://${values.VERCEL_PROJECT_PRODUCTION_URL}` ||
+      ![frontend, backend].every(
+        (origin) =>
+          /^[a-z0-9-]+\.vercel\.app$/.test(origin.hostname) && !origin.port,
+      ) ||
+      protectionBypass === secret)
+  )
+    throw new Error("Invalid hosted synthetic relay destination");
   const trustVercel = values.ELFI_RELAY_CLIENT_IDENTITY === "vercel-direct";
   const fixture =
     values.ELFI_RELAY_LOCAL_FIXTURE === "true" &&
@@ -77,6 +105,7 @@ export function remoteRelayConfig(
     publicOrigin: frontend.origin,
     secret,
     trustVercel,
+    protectionBypass,
     cookieName: fixture ? "elfi_loopback_session" : "__Host-elfi_session",
   };
 }
@@ -94,6 +123,8 @@ export function accountBackendRequest(
   if (remote) {
     forwarded.set("x-elfi-relay", remote.secret);
     forwarded.set("x-elfi-client-ip", "unknown");
+    if (remote.protectionBypass)
+      forwarded.set("x-vercel-protection-bypass", remote.protectionBypass);
   }
   return fetch((remote?.backend ?? `http://127.0.0.1:${port}`) + path, {
     ...options,
@@ -162,7 +193,11 @@ export async function relayRequest(
       (request.method === "GET" && readRoute.test(path)) ||
       (mutation && (writeRoute.test(path) || binary))
     ) ||
-    url.search.length > 2048
+    url.search.length > 2048 ||
+    (config.protectionBypass &&
+      [...url.searchParams.keys()].some((key) =>
+        key.toLowerCase().startsWith("x-vercel-"),
+      ))
   )
     return failed(404);
   const contentType = request.headers
@@ -187,6 +222,8 @@ export async function relayRequest(
       client && isIP(client) && !client.includes("%") ? client : "unknown",
     "accept-encoding": "identity",
   });
+  if (config.protectionBypass)
+    headers.set("x-vercel-protection-bypass", config.protectionBypass);
   const cookies = request.headers.get("cookie") ?? "";
   if (cookies.length > 8192) return failed(400);
   const selected = cookies
@@ -263,8 +300,13 @@ export async function relayRequest(
       const value = upstream.headers.get(key);
       if (value) outgoing.set(key, value);
     }
-    for (const cookie of upstream.headers.getSetCookie())
-      outgoing.append("Set-Cookie", cookie);
+    for (const cookie of upstream.headers.getSetCookie()) {
+      if (
+        !config.protectionBypass ||
+        cookie.startsWith(`${config.cookieName}=`)
+      )
+        outgoing.append("Set-Cookie", cookie);
+    }
     const reader = upstream.body?.getReader();
     const stream =
       reader &&

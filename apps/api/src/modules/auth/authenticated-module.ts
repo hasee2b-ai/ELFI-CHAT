@@ -18,7 +18,10 @@ import {
   pilotQuotaOverrides,
 } from "./infrastructure/auth-config.js";
 import { AuthenticatedGeneration } from "./infrastructure/authenticated-generation.js";
-import { executionMode } from "./infrastructure/execution-mode.js";
+import {
+  executionMode,
+  hostedSyntheticDatabase,
+} from "./infrastructure/execution-mode.js";
 import { RequestScopedGeneration } from "./infrastructure/request-scoped-generation.js";
 import {
   syntheticCatalog,
@@ -57,9 +60,8 @@ export class AuthenticatedModule {
     blockedPasswords?: ReadonlySet<string>,
   ): Promise<DynamicModule> {
     const { secure, registration } = authSettings(environment, values);
-    const requestScoped =
-      executionMode(environment, values, execution !== undefined) ===
-      "request-scoped";
+    const mode = executionMode(environment, values, execution !== undefined);
+    const requestScoped = mode !== "persistent";
     const overrides = pilotQuotaOverrides(
       values,
       Boolean(execution?.allowedPrincipalId),
@@ -98,6 +100,9 @@ export class AuthenticatedModule {
           authGenerationPolicy(values).limits,
           syntheticDailyLimit(values),
           syntheticDelay(values),
+          mode === "hosted-synthetic"
+            ? hostedSyntheticDatabase(environment.databaseUrl)
+            : undefined,
         )
       : execution &&
         new AuthenticatedGeneration(

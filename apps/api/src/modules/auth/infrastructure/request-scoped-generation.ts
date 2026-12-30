@@ -28,8 +28,9 @@ export class RequestScopedGeneration implements AuthenticatedExecutor {
     readonly limits: GenerationLimits,
     private readonly dailyLimit: number,
     private readonly delayMs: number,
+    hostedDatabase?: string,
   ) {
-    this.store = new RequestExecutionStore(client);
+    this.store = new RequestExecutionStore(client, hostedDatabase);
   }
 
   async start(): Promise<void> {

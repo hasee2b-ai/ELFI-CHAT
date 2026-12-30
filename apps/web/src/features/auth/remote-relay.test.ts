@@ -20,6 +20,83 @@ function submit(path: string, extra: HeadersInit = {}) {
   });
 }
 
+const hosted = {
+  NODE_ENV: "production",
+  VERCEL: "1",
+  VERCEL_ENV: "production",
+  VERCEL_PROJECT_PRODUCTION_URL: "elfi-fixture-web.vercel.app",
+  ELFI_HOSTED_SYNTHETIC: "true",
+  ELFI_AUTH_RELAY_MODE: "remote",
+  ELFI_AUTH_WEB: "true",
+  ELFI_RELAY_PUBLIC_ORIGIN: "https://elfi-fixture-web.vercel.app",
+  ELFI_RELAY_BACKEND_ORIGIN: "https://elfi-fixture-api.vercel.app",
+  ELFI_RELAY_CLIENT_IDENTITY: "shared",
+  ELFI_RELAY_SECRET: Buffer.alloc(32, 7).toString("base64url"),
+  ELFI_RELAY_VERCEL_BYPASS: "synthetic-protection-fixture",
+} satisfies NodeJS.ProcessEnv;
+
+describe("hosted synthetic relay", () => {
+  it.each([
+    { ELFI_HOSTED_SYNTHETIC: undefined },
+    { ELFI_RELAY_VERCEL_BYPASS: undefined },
+    { ELFI_RELAY_VERCEL_BYPASS: hosted.ELFI_RELAY_SECRET },
+    { ELFI_RELAY_CLIENT_IDENTITY: "vercel-direct" },
+    { VERCEL_ENV: "preview" },
+    { NODE_TLS_REJECT_UNAUTHORIZED: "0" },
+    { VERCEL_PROJECT_PRODUCTION_URL: "different.vercel.app" },
+    { ELFI_RELAY_BACKEND_ORIGIN: "https://api.example.test" },
+    { ELFI_RELAY_BACKEND_ORIGIN: "http://elfi-fixture-api.vercel.app" },
+  ])("rejects incomplete or contradictory settings %j", (override) => {
+    expect(() => remoteRelayConfig({ ...hosted, ...override })).toThrow();
+  });
+
+  it("passes only the configured bypass, keeps the session cookie and rejects platform query metadata", async () => {
+    const relay = remoteRelayConfig(hosted);
+    if (!relay) throw new Error("No hosted fixture configured");
+    const request = (query = "") =>
+      new Request(relay.publicOrigin + "/v1/auth/session" + query, {
+        headers: {
+          "x-vercel-protection-bypass": "browser-spoof",
+          "x-vercel-set-bypass-cookie": "true",
+          cookie: "__Host-elfi_session=fixture; protection=unrelated",
+        },
+      });
+    const send = vi.fn<typeof fetch>(async (target, options) => {
+      expect(target).toBe(relay.backend + "/v1/auth/session");
+      const headers = new Headers(options?.headers);
+      expect(headers.get("x-vercel-protection-bypass")).toBe(
+        hosted.ELFI_RELAY_VERCEL_BYPASS,
+      );
+      expect(headers.get("x-vercel-set-bypass-cookie")).toBeNull();
+      expect(headers.get("x-elfi-relay")).toBe(hosted.ELFI_RELAY_SECRET);
+      expect(headers.get("x-elfi-client-ip")).toBe("unknown");
+      expect(headers.get("cookie")).toBe("__Host-elfi_session=fixture");
+      return new Response("{}", {
+        headers: [
+          ["Content-Type", "application/json"],
+          ["Set-Cookie", "__Host-elfi_session=next; Secure; Path=/"],
+          ["Set-Cookie", "platform=opaque; Secure; Path=/"],
+        ],
+      });
+    });
+    expect(
+      (
+        await relayRequest(
+          request("?%78-vercel-set-bypass-cookie=true"),
+          relay,
+          send,
+        )
+      ).status,
+    ).toBe(404);
+    expect(send).not.toHaveBeenCalled();
+    const response = await relayRequest(request(), relay, send);
+    expect(response.headers.getSetCookie()).toEqual([
+      "__Host-elfi_session=next; Secure; Path=/",
+    ]);
+    expect(await response.text()).toBe("{}");
+  });
+});
+
 describe("authenticated remote relay", () => {
   it("rejects unsupported routes and insecure or contradictory remote configuration", async () => {
     const never = vi.fn<typeof fetch>();

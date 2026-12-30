@@ -22,7 +22,11 @@ import {
 
 export async function bootstrap(execution?: ExecutionSettings) {
   const config = parseEnvironment(process.env);
-  validateAuthStartup(config, process.env, execution !== undefined);
+  const mode = validateAuthStartup(
+    config,
+    process.env,
+    execution !== undefined,
+  );
   const relay = relayCredential(process.env, config);
   const logger = new ConsoleLogger({ json: true });
   const authEnabled = process.env.ELFI_AUTH_ENABLED === "true";
@@ -33,7 +37,9 @@ export async function bootstrap(execution?: ExecutionSettings) {
           await AuthenticatedModule.configure(
             config,
             process.env,
-            execution ?? configuredExecution(process.env),
+            mode === "persistent"
+              ? (execution ?? configuredExecution(process.env))
+              : undefined,
           ),
         ],
       }

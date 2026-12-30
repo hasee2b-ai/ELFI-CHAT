@@ -44,8 +44,8 @@ export function validateAuthStartup(
   environment: Environment,
   values: NodeJS.ProcessEnv,
   injectedExecution: boolean,
-): void {
-  executionMode(environment, values, injectedExecution);
+) {
+  const mode = executionMode(environment, values, injectedExecution);
   for (const key of [
     "ELFI_AUTH_ENABLED",
     "ELFI_AUTH_REGISTRATION",
@@ -69,6 +69,7 @@ export function validateAuthStartup(
     throw new Error("Production registration and inference are disabled");
   pilotQuotaOverrides(values, injectedExecution);
   authGenerationPolicy(values);
+  return mode;
 }
 
 export function authSettings(

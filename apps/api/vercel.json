@@ -1,0 +1,5 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "installCommand": "corepack pnpm install --frozen-lockfile && DATABASE_URL=postgresql://build.invalid/elfi_build corepack pnpm --filter @elfi-chat/api db:generate",
+  "regions": ["iad1"]
+}

@@ -36,14 +36,23 @@ export interface ExecutionClaim extends ExecutionIdentity {
 }
 
 export class RequestExecutionStore {
-  constructor(private readonly client: PrismaClient) {}
+  constructor(
+    private readonly client: PrismaClient,
+    private readonly hostedDatabase?: string,
+  ) {}
 
   async initialize(): Promise<void> {
     await this.transaction(async (tx) => {
       const [database] = await tx.$queryRaw<
-        { name: string }[]
-      >`SELECT current_database() AS name`;
-      if (!database || !requestDatabaseName.test(database.name)) {
+        { name: string; role: string }[]
+      >`SELECT current_database() AS name, current_user AS role`;
+      if (
+        !database ||
+        (this.hostedDatabase
+          ? database.name !== this.hostedDatabase ||
+            database.role !== "elfi_synthetic_runtime"
+          : !requestDatabaseName.test(database.name))
+      ) {
         throw new GenerationError("GENERATION_UNAVAILABLE");
       }
       // Non-transferable mode claim. A persistent realm cannot be silently switched.
@@ -257,6 +266,7 @@ export class RequestExecutionStore {
   async recoverSynthetic(
     runId: string,
   ): Promise<"released" | "already_released" | "unavailable"> {
+    if (this.hostedDatabase) return "unavailable";
     return this.transaction(async (tx) => {
       await this.lockRealm(tx);
       const row = await tx.requestExecution.findUnique({ where: { runId } });
@@ -306,7 +316,11 @@ export class RequestExecutionStore {
     await tx.$executeRaw`SET LOCAL lock_timeout = '750ms'`;
     const [row] = await tx.$queryRaw<{ epoch: string }[]>`
       SELECT epoch FROM "GenerationCoordinator"
-      WHERE realm = ${authenticatedRealm} AND current_database()::text ~ ${requestDatabaseName.source}
+      WHERE realm = ${authenticatedRealm}
+        AND CASE WHEN ${this.hostedDatabase ?? null}::text IS NULL
+          THEN current_database()::text ~ ${requestDatabaseName.source}
+          ELSE current_database()::text = ${this.hostedDatabase ?? null}::text
+        END
       FOR UPDATE
     `;
     if (row?.epoch !== requestRealmEpoch)

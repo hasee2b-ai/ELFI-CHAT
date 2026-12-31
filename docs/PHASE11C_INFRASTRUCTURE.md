@@ -80,11 +80,59 @@ Keep `SENSENOVA_*`, `TEST_DATABASE_URL`, pilot quota overrides, `NEXT_PUBLIC_ELF
    REVOKE ALL ON TABLE public."_prisma_migrations" FROM elfi_synthetic_runtime;
    ```
 
-5. Build the API locally and create the isolated account through `node apps/api/scripts/seed-hosted-synthetic.mjs` from the repo root. Set `ELFI_SYNTHETIC_SEED_URL` to the verified pooled runtime URL, `ELFI_SYNTHETIC_CONFIRM_DATABASE` to the exact confirmed database name and `ELFI_SYNTHETIC_TESTER_PASSWORD` to a fresh 32-byte base64url secret using private process environment input. The script creates `tester@elfi.invalid` with Argon2id and synthetic entitlement in one transaction. It refuses duplicates. Share only with approved testers through a password manager. Clear those local variables after use. Revoke fixture creation grants with `REVOKE INSERT ON TABLE public."UserAccount", public."Principal" FROM elfi_synthetic_runtime;`. Back up only synthetic data and test restoration to a separate isolated target. [Neon backup and restore](https://neon.com/docs/introduction/backup-restore)
+5. Build the API locally and run the read-only [synthetic provisioning preflight](#synthetic-account-provisioning). Run the separate provisioning command only after checking its report and confirming the exact target. Revoke the two temporary insert grants only after verifying the tester. Share the tester credential solely with approved testers through a password manager. Back up only synthetic data and test restoration to a separate isolated target. [Neon backup and restore](https://neon.com/docs/introduction/backup-restore)
 6. Prepare the two Vercel projects without deploying. If the dashboard import flow immediately deploys, use `vercel project create elfi-chat-api` and `vercel project create elfi-chat-web` in the confirmed Hobby scope. Set protection and the full project configuration before connecting Git. Configure the API project first, record the exact default project domains from **Settings → Domains**, create the API automation bypass, and enter the matching server secrets privately. Vercel assigns its default names on availability. If either domain has not been assigned, stop to confirm a protected bootstrap deployment without hosted credentials before assigning secrets. Put no hosted credentials on Preview. Connect Git only after confirming that the first deployment will use the reviewed checkpoint with protection enabled. [Vercel project CLI](https://vercel.com/docs/cli/project#create) · [Default domains](https://vercel.com/docs/domains/working-with-domains) · [First deployment behavior](https://vercel.com/docs/deployments)
 7. Check the API first, then the web. A private browser without Vercel access must be denied on both production domains and deployment aliases. With API platform authorization alone, `/v1/auth/session` must reject a request without the app relay credential. Verify `/health/live` and `/health/ready` with platform authorization, frontend signed-out workspace handling, registration closure, and a tester session through the same-origin relay. Inspect the browser's HTTPS cookie attributes with developer tools without recording cookie values. Stop before further testing if any of these checks fails.
 
 Monitor Vercel CPU, memory duration, invocations and transfer, and Neon compute, storage and public transfer. Begin with an owner-only tester session. Check both dashboards after upload and streaming tests. Pause new checks at 70% of any allowance and review before continuing. The request-scoped pool caps connections at two per API instance, with short timeouts. Readiness has a separate one-connection pool. Track total connections as the deployment scales. Avoid periodic warmers. Bounded upload cleanup runs on relevant requests and may leave expired data during inactivity.
+
+## Synthetic account provisioning
+
+The owner has completed the eleven hosted synthetic migrations and verified that the schema is up to date. The tester and its principal have been created. The owner verified one account, one principal, and effective removal of both temporary runtime `INSERT` grants. This procedure is retained for fresh synthetic targets and read-only recovery. Do not rerun provisioning or restore the temporary grants on the accepted target. Hosted sign-in, execution and uploads await protected deployment and acceptance. [Owner verification record](PHASE11C1_SYNTHETIC_PROVISIONING.md#owner-verified-hosted-outcome)
+
+Use Windows PowerShell 5.1 from the repository root. Build the API with `corepack pnpm --filter @elfi-chat/api build`. Copy the exact pooled host and dedicated database name from the approved Neon target into this command. It prompts privately for the saved runtime password, uses certificate and hostname verification, and restores the previous process environment when finished.
+
+```powershell
+& '.\apps\api\scripts\invoke-hosted-synthetic.ps1' -PooledHost '<approved-pooled-host>' -Database '<approved-synthetic-database>'
+```
+
+If masked paste fails, add `-UseClipboard`. At each prompt, copy only the requested credential, then type `READ` to authorize one clipboard read. Press Enter to cancel. This option trims surrounding clipboard whitespace for generated credentials and rejects embedded newlines. The wrapper retains captured credentials as SecureStrings while waiting for operator input, restores process variables after each child command, and disposes the SecureStrings on exit. Clear the copied credential from your clipboard and clipboard history when finished.
+
+Preflight is read-only. An `empty` account state and `canProvision: true` are prerequisites for a write. The coordinator may be `uninitialized` or `sealed`. A conflicting epoch, unexpected account state, elevated runtime privilege or missing application schema stops the command. Record only the sanitized JSON if reporting a failure. Preflight verifies required application relations and the seal trigger through PostgreSQL metadata. The owner retains authority to verify all eleven migration entries with the direct connection. The runtime role never reads the migration ledger.
+
+For an authorized provisioning attempt, run the same command with `-Provision`. Enter the saved runtime password first, then the saved 32-byte tester password encoded as unpadded base64url. The wrapper runs read-only preflight and asks for the exact database name only if the target is eligible for creation. Neither password needs to be copied again. The tool skips an existing, eligible fixture account. It will not overwrite a password, reactivate an account or replay a write. The account and principal commit together with the coordinator claim.
+
+If a response is lost at commit or cleanup, run preflight again. If it reports `existing`, keep the password used for that attempt and verify the tester through the approved protected environment when available. If the password is unavailable or the state is inconsistent, stop for owner review. If it reports `empty`, resolve the reported fault and obtain an explicit decision before making another write. Leave the realm marker and quarantine records intact.
+
+After successful provisioning and verification, the owner can remove the two temporary grants in the Neon SQL Editor. First select the approved synthetic project, its branch and exact database, and verify the owner role. Replace `<approved-synthetic-database>` below with the independently confirmed database name. This is an owner operation on the dedicated target only.
+
+```sql
+DO $$
+BEGIN
+  IF current_database()::text <> '<approved-synthetic-database>'
+      OR current_user::text <> 'neondb_owner' THEN
+    RAISE EXCEPTION 'Unexpected synthetic target or owner';
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM public."UserAccount"
+    WHERE "emailNormalized" = 'tester@elfi.invalid'
+      AND "generationEnabled" AND "disabledAt" IS NULL
+  ) OR NOT EXISTS (
+    SELECT 1 FROM public."GenerationCoordinator"
+    WHERE realm = 'authenticated'
+      AND epoch = '00000000-0000-0000-0000-000000000002'::uuid
+  ) THEN
+    RAISE EXCEPTION 'Verified synthetic fixture is missing';
+  END IF;
+  REVOKE INSERT ON TABLE public."UserAccount", public."Principal" FROM elfi_synthetic_runtime;
+  IF has_table_privilege('elfi_synthetic_runtime', 'public."UserAccount"', 'INSERT')
+      OR has_table_privilege('elfi_synthetic_runtime', 'public."Principal"', 'INSERT') THEN
+    RAISE EXCEPTION 'Temporary insert privileges remain effective';
+  END IF;
+END $$;
+```
+
+Re-run read-only preflight and expect `existing`, `sealed` and `canProvision: false`. See the [Phase 11C.1 incident record](PHASE11C1_SYNTHETIC_PROVISIONING.md) for evidence and diagnostic interpretation.
 
 ## Rollback and hosted acceptance gates
 

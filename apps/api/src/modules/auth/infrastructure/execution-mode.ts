@@ -5,24 +5,51 @@ export const requestRealmEpoch = "00000000-0000-0000-0000-000000000002";
 export const requestDatabaseName = /^elfi_request_test_[0-9a-f]{12}$/;
 export const hostedDatabaseName = /^elfi_request_hosted_[0-9a-f]{12}$/;
 
-export function hostedSyntheticDatabase(databaseUrl: string): string {
-  const db = new URL(databaseUrl);
-  const name = db.pathname.slice(1);
-  if (
-    !["postgres:", "postgresql:"].includes(db.protocol) ||
-    !/^ep-[a-z0-9-]+-pooler\.[a-z0-9.-]+\.neon\.tech$/.test(db.hostname) ||
-    (db.port !== "" && db.port !== "5432") ||
-    !hostedDatabaseName.test(name) ||
-    db.username !== "elfi_synthetic_runtime" ||
-    !db.password ||
-    db.hash ||
-    db.searchParams.size !== 1 ||
-    db.searchParams.get("sslmode") !== "verify-full"
+export class HostedSyntheticTargetError extends Error {
+  constructor(
+    readonly reason:
+      | "invalid-url"
+      | "invalid-protocol"
+      | "invalid-pooled-host"
+      | "invalid-port"
+      | "invalid-database"
+      | "invalid-runtime-role"
+      | "runtime-password-missing"
+      | "invalid-url-fragment"
+      | "invalid-tls-query",
   ) {
-    throw new Error(
+    super(
       "Hosted synthetic execution requires its dedicated pooled Neon database and verified TLS",
     );
   }
+}
+
+export function hostedSyntheticDatabase(databaseUrl: string): string {
+  let db: URL;
+  try {
+    db = new URL(databaseUrl);
+  } catch {
+    throw new HostedSyntheticTargetError("invalid-url");
+  }
+  const name = db.pathname.slice(1);
+  if (!["postgres:", "postgresql:"].includes(db.protocol))
+    throw new HostedSyntheticTargetError("invalid-protocol");
+  if (!/^ep-[a-z0-9-]+-pooler\.[a-z0-9.-]+\.neon\.tech$/.test(db.hostname))
+    throw new HostedSyntheticTargetError("invalid-pooled-host");
+  if (db.port !== "" && db.port !== "5432")
+    throw new HostedSyntheticTargetError("invalid-port");
+  if (!hostedDatabaseName.test(name))
+    throw new HostedSyntheticTargetError("invalid-database");
+  if (db.username !== "elfi_synthetic_runtime")
+    throw new HostedSyntheticTargetError("invalid-runtime-role");
+  if (!db.password)
+    throw new HostedSyntheticTargetError("runtime-password-missing");
+  if (db.hash) throw new HostedSyntheticTargetError("invalid-url-fragment");
+  if (
+    db.searchParams.size !== 1 ||
+    db.searchParams.get("sslmode") !== "verify-full"
+  )
+    throw new HostedSyntheticTargetError("invalid-tls-query");
   return name;
 }
 

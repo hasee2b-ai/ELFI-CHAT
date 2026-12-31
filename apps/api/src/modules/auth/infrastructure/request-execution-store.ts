@@ -42,27 +42,29 @@ export class RequestExecutionStore {
   ) {}
 
   async initialize(): Promise<void> {
-    await this.transaction(async (tx) => {
-      const [database] = await tx.$queryRaw<
-        { name: string; role: string }[]
-      >`SELECT current_database() AS name, current_user AS role`;
-      if (
-        !database ||
-        (this.hostedDatabase
-          ? database.name !== this.hostedDatabase ||
-            database.role !== "elfi_synthetic_runtime"
-          : !requestDatabaseName.test(database.name))
-      ) {
-        throw new GenerationError("GENERATION_UNAVAILABLE");
-      }
-      // Non-transferable mode claim. A persistent realm cannot be silently switched.
-      await tx.$executeRaw`
-        INSERT INTO "GenerationCoordinator" (realm, epoch)
-        VALUES (${authenticatedRealm}, ${requestRealmEpoch}::uuid)
-        ON CONFLICT (realm) DO NOTHING
-      `;
-      await this.lockRealm(tx);
-    });
+    await this.transaction((tx) => this.initializeInTransaction(tx));
+  }
+
+  async initializeInTransaction(tx: Prisma.TransactionClient): Promise<void> {
+    const [database] = await tx.$queryRaw<
+      { name: string; role: string }[]
+    >`SELECT current_database() AS name, current_user AS role`;
+    if (
+      !database ||
+      (this.hostedDatabase
+        ? database.name !== this.hostedDatabase ||
+          database.role !== "elfi_synthetic_runtime"
+        : !requestDatabaseName.test(database.name))
+    ) {
+      throw new GenerationError("GENERATION_UNAVAILABLE");
+    }
+    // Non-transferable mode claim. A persistent realm cannot be silently switched.
+    await tx.$executeRaw`
+      INSERT INTO "GenerationCoordinator" (realm, epoch)
+      VALUES (${authenticatedRealm}, ${requestRealmEpoch}::uuid)
+      ON CONFLICT (realm) DO NOTHING
+    `;
+    await this.lockRealm(tx);
   }
 
   async available(): Promise<boolean> {

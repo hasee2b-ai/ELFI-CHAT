@@ -1,6 +1,7 @@
 import "reflect-metadata";
 import { randomUUID } from "node:crypto";
 import { ConsoleLogger, ValidationPipe } from "@nestjs/common";
+import type { DynamicModule, NestApplicationOptions } from "@nestjs/common";
 import { NestFactory } from "@nestjs/core";
 import { json, urlencoded } from "express";
 import helmet from "helmet";
@@ -20,7 +21,13 @@ import {
   remoteIngress,
 } from "./modules/auth/presentation/remote-ingress.js";
 
-export async function bootstrap(execution?: ExecutionSettings) {
+export async function bootstrap(
+  execution?: ExecutionSettings,
+  createApplication = (
+    rootModule: typeof AppModule | DynamicModule,
+    options: NestApplicationOptions,
+  ) => NestFactory.create(rootModule, options),
+) {
   const config = parseEnvironment(process.env);
   const mode = validateAuthStartup(
     config,
@@ -44,7 +51,7 @@ export async function bootstrap(execution?: ExecutionSettings) {
         ],
       }
     : AppModule;
-  const app = await NestFactory.create(module, {
+  const app = await createApplication(module, {
     bodyParser: false,
     logger,
   });

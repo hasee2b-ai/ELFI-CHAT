@@ -78,7 +78,7 @@ export class PrismaAuthThrottle implements AuthThrottle {
       );
     } catch (error) {
       if (error instanceof AuthError) throw error;
-      throw unavailable();
+      throw unavailable({ cause: error });
     } finally {
       this.pending--;
     }

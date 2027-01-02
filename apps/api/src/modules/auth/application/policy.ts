@@ -11,19 +11,22 @@ export class AuthError extends Error {
     readonly code: string,
     message: string,
     readonly retryAfter?: number,
+    options?: ErrorOptions,
   ) {
-    super(message);
+    super(message, options);
   }
 }
 
 export const invalidCredentials = () =>
   new AuthError(401, "INVALID_CREDENTIALS", "Email or password is incorrect.");
 
-export const unavailable = () =>
+export const unavailable = (options?: ErrorOptions) =>
   new AuthError(
     503,
     "AUTH_UNAVAILABLE",
     "Authentication is temporarily unavailable.",
+    undefined,
+    options,
   );
 
 export function tokenDigest(token: string): Buffer {

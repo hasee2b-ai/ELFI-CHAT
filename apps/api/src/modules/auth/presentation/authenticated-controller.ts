@@ -22,8 +22,10 @@ import { handlePreparedGenerationStream } from "../../generation/presentation/ss
 import { AuthError, unavailable } from "../application/policy.js";
 import type {
   Authentication,
+  LoginStage,
   SessionIdentity,
 } from "../application/authentication.js";
+import { loginDiagnostic } from "./login-diagnostic.js";
 import type { AuthenticatedExecutor } from "../application/authenticated-executor.js";
 import { emptyBody, readSessionCookie, sessionCookie } from "./auth-http.js";
 import { throttlePeer } from "./remote-ingress.js";
@@ -411,19 +413,36 @@ export class AuthenticatedController {
   @HttpCode(200)
   async login(
     @Body() body: unknown,
-    @Req() request: Request,
+    @Req() request: HttpRequest,
     @Res({ passthrough: true }) response: Response,
   ) {
-    const { token, identity } = await this.services.auth.login(
-      body,
-      throttlePeer(request),
-      this.token(request),
-    );
-    response.setHeader(
-      "Set-Cookie",
-      sessionCookie(this.services.secure, token, identity.absoluteExpiresAt),
-    );
-    return { data: await this.summary(identity) };
+    let stage: LoginStage | "request" | "session-response" = "request";
+    const started = performance.now();
+    try {
+      const { token, identity } = await this.services.auth.login(
+        body,
+        throttlePeer(request),
+        this.token(request),
+        (current) => {
+          stage = current;
+        },
+      );
+      stage = "session-response";
+      response.setHeader(
+        "Set-Cookie",
+        sessionCookie(this.services.secure, token, identity.absoluteExpiresAt),
+      );
+      return { data: await this.summary(identity) };
+    } catch (error) {
+      const diagnostic = loginDiagnostic(
+        error,
+        stage,
+        request.requestId,
+        performance.now() - started,
+      );
+      if (diagnostic) process.stderr.write(JSON.stringify(diagnostic) + "\n");
+      throw error;
+    }
   }
 
   @Get("auth/session")

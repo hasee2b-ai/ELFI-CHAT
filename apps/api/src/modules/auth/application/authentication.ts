@@ -50,6 +50,14 @@ interface Hasher {
   needsUpgrade(encoded: string): boolean;
 }
 
+export type LoginStage =
+  | "peer-throttle"
+  | "identity-throttle"
+  | "account-lookup"
+  | "password-work"
+  | "session-issue"
+  | "session-resolve";
+
 export class Authentication {
   constructor(
     private readonly repository: AuthRepository,
@@ -68,9 +76,16 @@ export class Authentication {
     await this.repository.register(email, await this.hasher.hash(password));
   }
 
-  async login(body: unknown, ip: string, previous?: string) {
+  async login(
+    body: unknown,
+    ip: string,
+    previous?: string,
+    mark?: (stage: LoginStage) => void,
+  ) {
+    mark?.("peer-throttle");
     await this.throttle.take("login-ip", ip);
     const { email, password: raw } = credentials(body);
+    mark?.("identity-throttle");
     await this.throttle.take("login-identity", email);
     let password: string;
     try {
@@ -78,7 +93,9 @@ export class Authentication {
     } catch {
       throw invalidCredentials();
     }
+    mark?.("account-lookup");
     const account = await this.repository.findAccount(email);
+    mark?.("password-work");
     const valid = await this.hasher.verify(
       account?.passwordHash ?? this.dummyHash,
       password,
@@ -89,6 +106,7 @@ export class Authentication {
       : undefined;
     const token = randomBytes(32).toString("base64url");
     const digest = tokenDigest(token);
+    mark?.("session-issue");
     const issued = await this.repository.issue({
       account,
       digest,
@@ -97,6 +115,7 @@ export class Authentication {
     });
     if (!issued) throw invalidCredentials();
     this.revokeLocal(issued.revokedIds);
+    mark?.("session-resolve");
     return { token, identity: await this.require(token) };
   }
 

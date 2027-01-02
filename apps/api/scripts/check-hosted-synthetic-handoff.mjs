@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import {
   provisioningDiagnostic,
   provisioningSettings,
 } from "./hosted-synthetic-provisioning.mjs";
+import { rotationSettings } from "./rotate-hosted-tester.mjs";
 
 const host = "ep-fixture-pooler.c-18.us-east-1.aws.neon.tech";
 const database = "elfi_request_hosted_00000011c001";
@@ -46,7 +48,19 @@ function checkRejected(values, category) {
   );
 }
 
-if (process.argv[2] === "--from-powershell") {
+if (process.argv[2] === "--rotation-stdin") {
+  const mode = process.argv[3];
+  const input = JSON.parse(readFileSync(0, "utf8"));
+  const rotation = rotationSettings(input, [mode], process.env);
+  assert.equal(rotation.database, database);
+  assert.ok(
+    decodeURIComponent(new URL(rotation.url).password) === fixturePassword,
+  );
+  assert.equal(
+    typeof rotation.password,
+    mode === "--preflight" ? "undefined" : "string",
+  );
+} else if (process.argv[2] === "--from-powershell") {
   const mode = process.argv[3];
   assert.ok(["--preflight", "--provision"].includes(mode));
   if (mode === "--preflight")
